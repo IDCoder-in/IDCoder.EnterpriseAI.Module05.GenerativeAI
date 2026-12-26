@@ -11,13 +11,13 @@ The loop is:
 3. Send the tool result back.
 4. Print the final answer.
 
-This lab looks up the total for `ORD-1001` through a local tool and the Ollama chat API.
+This lab looks up the total for `ORD-1001` through a local tool. It uses Groq or OpenAI when a hosted key is set, and Ollama otherwise.
 
 ## 2. Goal
 
 Create a .NET 10 console application named `ToolCalling`.
 
-When Ollama is running, the application must print:
+When Groq, OpenAI, or Ollama is available, the application must print:
 
 ```text
 Tool GetOrderTotal returned 32.08
@@ -28,11 +28,12 @@ and then a non-empty final model reply.
 ## 3. Prerequisites
 
 - .NET 10 SDK
-- Ollama with `llama3.2:1b` at `localhost:11434`
+- A Groq API key, an OpenAI API key, or Ollama with `llama3.2:1b`
 - PowerShell or another terminal
 
 ```powershell
 dotnet --version
+$env:GROQ_API_KEY = "<your-groq-key>"
 docker start learnpath-ollama
 ```
 
@@ -47,62 +48,119 @@ mkdir C:\LearnPath\Module05\Lab12
 cd C:\LearnPath\Module05\Lab12
 dotnet new console -n ToolCalling -f net10.0
 cd ToolCalling
+dotnet add package OpenAI --version 2.15.0
 ```
 
 ### Step 2 – Replace Program.cs
 
 ```csharp
+using System.ClientModel;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using OpenAI;
+using OpenAI.Chat;
 
-HttpClient http = new() { BaseAddress = new Uri("http://localhost:11434"), Timeout = TimeSpan.FromMinutes(5) };
-
-JsonArray messages =
-[
-    new JsonObject
-    {
-        ["role"] = "user",
-        ["content"] = "What is the total for order ORD-1001? Use GetOrderTotal."
-    }
-];
-
-JsonObject first = await ChatAsync(http, messages);
-JsonNode? toolCalls = first["message"]?["tool_calls"];
-if (toolCalls is null || toolCalls.AsArray().Count == 0)
+string? groqKey = Environment.GetEnvironmentVariable("GROQ_API_KEY");
+string? openAiKey = Environment.GetEnvironmentVariable("OPENAI_API_KEY");
+if (!string.IsNullOrWhiteSpace(groqKey) || !string.IsNullOrWhiteSpace(openAiKey))
 {
-    decimal fallback = GetOrderTotal("ORD-1001");
-    Console.WriteLine($"Tool GetOrderTotal returned {fallback:0.00}");
-    messages.Add(new JsonObject
-    {
-        ["role"] = "assistant",
-        ["content"] = "I need the order total."
-    });
-    messages.Add(new JsonObject
-    {
-        ["role"] = "tool",
-        ["content"] = fallback.ToString("0.00")
-    });
-}
-else
-{
-    JsonNode call = toolCalls[0]!;
-    string orderId = call["function"]?["arguments"]?["orderId"]?.GetValue<string>() ?? "ORD-1001";
-    decimal total = GetOrderTotal(orderId);
-    Console.WriteLine($"Tool GetOrderTotal returned {total:0.00}");
-    messages.Add(first["message"]!.DeepClone());
-    messages.Add(new JsonObject
-    {
-        ["role"] = "tool",
-        ["content"] = total.ToString("0.00")
-    });
+    await RunHostedAsync(groqKey, openAiKey);
+    return;
 }
 
-JsonObject final = await ChatAsync(http, messages);
-Console.WriteLine(final["message"]?["content"]?.GetValue<string>()?.Trim());
+await RunOllamaAsync();
 
 static decimal GetOrderTotal(string orderId) =>
     orderId == "ORD-1001" ? 32.08m : 0m;
+
+static async Task RunHostedAsync(string? groqKey, string? openAiKey)
+{
+    ChatClient client = !string.IsNullOrWhiteSpace(groqKey)
+        ? new ChatClient(
+            model: "openai/gpt-oss-20b",
+            credential: new ApiKeyCredential(groqKey),
+            options: new OpenAIClientOptions { Endpoint = new Uri("https://api.groq.com/openai/v1") })
+        : new ChatClient(model: "gpt-4.1-mini", apiKey: openAiKey);
+
+    ChatTool tool = ChatTool.CreateFunctionTool(
+        functionName: "GetOrderTotal",
+        functionDescription: "Returns the total for a Northwind Retail order.",
+        functionParameters: BinaryData.FromString("""
+            {
+              "type": "object",
+              "properties": { "orderId": { "type": "string" } },
+              "required": [ "orderId" ]
+            }
+            """));
+
+    ChatCompletionOptions options = new() { Tools = { tool } };
+    List<ChatMessage> messages =
+    [
+        new UserChatMessage("What is the total for order ORD-1001? Use GetOrderTotal.")
+    ];
+
+    ChatCompletion first = await client.CompleteChatAsync(messages, options);
+    if (first.FinishReason == ChatFinishReason.ToolCalls && first.ToolCalls.Count > 0)
+    {
+        messages.Add(new AssistantChatMessage(first));
+        foreach (ChatToolCall call in first.ToolCalls)
+        {
+            using JsonDocument args = JsonDocument.Parse(call.FunctionArguments);
+            string orderId = args.RootElement.TryGetProperty("orderId", out JsonElement id)
+                ? id.GetString() ?? "ORD-1001"
+                : "ORD-1001";
+            decimal total = GetOrderTotal(orderId);
+            Console.WriteLine($"Tool GetOrderTotal returned {total:0.00}");
+            messages.Add(new ToolChatMessage(call.Id, total.ToString("0.00")));
+        }
+    }
+    else
+    {
+        decimal fallback = GetOrderTotal("ORD-1001");
+        Console.WriteLine($"Tool GetOrderTotal returned {fallback:0.00}");
+        messages.Add(new AssistantChatMessage("I need the order total."));
+        messages.Add(new UserChatMessage($"GetOrderTotal returned {fallback:0.00}. Reply with the order total."));
+    }
+
+    ChatCompletion final = await client.CompleteChatAsync(messages, options);
+    Console.WriteLine(final.Content.Count > 0 ? final.Content[0].Text.Trim() : string.Empty);
+}
+
+static async Task RunOllamaAsync()
+{
+    HttpClient http = new() { BaseAddress = new Uri("http://localhost:11434"), Timeout = TimeSpan.FromMinutes(5) };
+    JsonArray messages =
+    [
+        new JsonObject
+        {
+            ["role"] = "user",
+            ["content"] = "What is the total for order ORD-1001? Use GetOrderTotal."
+        }
+    ];
+
+    JsonObject first = await ChatAsync(http, messages);
+    JsonNode? toolCalls = first["message"]?["tool_calls"];
+    if (toolCalls is null || toolCalls.AsArray().Count == 0)
+    {
+        decimal fallback = GetOrderTotal("ORD-1001");
+        Console.WriteLine($"Tool GetOrderTotal returned {fallback:0.00}");
+        messages.Add(new JsonObject { ["role"] = "assistant", ["content"] = "I need the order total." });
+        messages.Add(new JsonObject { ["role"] = "tool", ["content"] = fallback.ToString("0.00") });
+    }
+    else
+    {
+        JsonNode call = toolCalls[0]!;
+        string orderId = call["function"]?["arguments"]?["orderId"]?.GetValue<string>() ?? "ORD-1001";
+        decimal total = GetOrderTotal(orderId);
+        Console.WriteLine($"Tool GetOrderTotal returned {total:0.00}");
+        messages.Add(first["message"]!.DeepClone());
+        messages.Add(new JsonObject { ["role"] = "tool", ["content"] = total.ToString("0.00") });
+    }
+
+    JsonObject final = await ChatAsync(http, messages);
+    Console.WriteLine(final["message"]?["content"]?.GetValue<string>()?.Trim());
+}
 
 static async Task<JsonObject> ChatAsync(HttpClient http, JsonArray messages)
 {

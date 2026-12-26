@@ -1,13 +1,13 @@
 # Module 05 – Generative AI Fundamentals
 
-This module introduces Generative AI for enterprise .NET developers. You will learn how large language models work, then connect C# applications to OpenAI, Azure OpenAI, and a local Ollama model. Later labs cover prompting, structured output, tool calling, embeddings, and multimodal inputs.
+This module introduces Generative AI for enterprise .NET developers. You will learn how large language models work, then connect C# applications to OpenAI, Groq, Azure OpenAI, and a local Ollama model. Later labs cover prompting, structured output, tool calling, embeddings, and multimodal inputs.
 
 ## Learning objectives
 
 - Distinguish AI, machine learning, and Generative AI.
 - Explain transformers, tokens, context windows, and inference parameters.
 - Compare hosted and local language models.
-- Call OpenAI, Azure OpenAI, and Ollama from C#.
+- Call OpenAI, Groq, Azure OpenAI, and Ollama from C#.
 - Write prompts, including zero-shot and few-shot examples.
 - Request structured JSON responses.
 - Explain function calling and tool calling.
@@ -23,6 +23,7 @@ This module introduces Generative AI for enterprise .NET developers. You will le
 - .NET 10 SDK
 - Git
 - An OpenAI API key for hosted OpenAI labs
+- A Groq API key for hosted Groq labs
 - An Azure subscription and Azure OpenAI resource for Azure labs
 - Ollama for local model labs
 
@@ -35,7 +36,7 @@ Never commit API keys. Each lab shows where to place configuration values.
 3. [Understanding Tokens, Tokenization and Context Windows](Labs/03-Understanding-Tokens-Tokenization-And-Context-Windows.md)
 4. [Exploring LLM Parameters and Model Inference](Labs/04-Exploring-LLM-Parameters-And-Model-Inference.md)
 5. [Comparing Hosted and Local Language Models](Labs/05-Comparing-Hosted-And-Local-Language-Models.md)
-6. [Connecting to OpenAI Models](Labs/06-Connecting-To-OpenAI-Models.md)
+6. [Connecting to OpenAI and Groq Models](Labs/06-Connecting-To-OpenAI-Models.md)
 7. [Connecting to Azure OpenAI](Labs/07-Connecting-To-Azure-OpenAI.md)
 8. [Running Local LLMs Using Ollama](Labs/08-Running-Local-LLMs-Using-Ollama.md)
 9. [Understanding Prompt Engineering](Labs/09-Understanding-Prompt-Engineering.md)

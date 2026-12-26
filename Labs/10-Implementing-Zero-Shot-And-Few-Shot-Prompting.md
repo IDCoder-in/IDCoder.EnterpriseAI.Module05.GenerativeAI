@@ -9,22 +9,23 @@ Northwind Retail wants statuses classified as `Open` or `Closed`. A few-shot pro
 - `Received -> Open`
 - `Completed -> Closed`
 
-This lab sends both prompt styles to the local Ollama model.
+This lab sends both prompt styles to Groq, OpenAI, or Ollama.
 
 ## 2. Goal
 
 Create a .NET 10 console application named `ShotPrompting`.
 
-When Ollama is running, the application must print a non-empty zero-shot reply and a non-empty few-shot reply for status `Packed`.
+When Groq, OpenAI, or Ollama is available, the application must print a non-empty zero-shot reply and a non-empty few-shot reply for status `Packed`.
 
 ## 3. Prerequisites
 
 - .NET 10 SDK
-- Ollama with `llama3.2:1b` at `localhost:11434`
+- A Groq API key, an OpenAI API key, or Ollama with `llama3.2:1b`
 - PowerShell or another terminal
 
 ```powershell
 dotnet --version
+$env:GROQ_API_KEY = "<your-groq-key>"
 docker start learnpath-ollama
 ```
 
@@ -39,15 +40,17 @@ mkdir C:\LearnPath\Module05\Lab10
 cd C:\LearnPath\Module05\Lab10
 dotnet new console -n ShotPrompting -f net10.0
 cd ShotPrompting
+dotnet add package OpenAI --version 2.15.0
 ```
 
 ### Step 2 – Replace Program.cs
 
 ```csharp
+using System.ClientModel;
 using System.Text;
 using System.Text.Json;
-
-HttpClient http = new() { BaseAddress = new Uri("http://localhost:11434"), Timeout = TimeSpan.FromMinutes(5) };
+using OpenAI;
+using OpenAI.Chat;
 
 string zeroShot = "Classify the order status Packed as Open or Closed. Reply with one word.";
 string fewShot = """
@@ -58,18 +61,37 @@ Completed -> Closed
 Status: Packed
 """;
 
-Console.WriteLine($"Zero-shot: {await AskAsync(http, zeroShot)}");
-Console.WriteLine($"Few-shot: {await AskAsync(http, fewShot)}");
+Console.WriteLine($"Zero-shot: {await AskAsync(zeroShot)}");
+Console.WriteLine($"Few-shot: {await AskAsync(fewShot)}");
 
-static async Task<string> AskAsync(HttpClient http, string prompt)
+static async Task<string> AskAsync(string prompt)
 {
+    string? groqKey = Environment.GetEnvironmentVariable("GROQ_API_KEY");
+    if (!string.IsNullOrWhiteSpace(groqKey))
+    {
+        ChatClient groq = new(
+            model: "openai/gpt-oss-20b",
+            credential: new ApiKeyCredential(groqKey),
+            options: new OpenAIClientOptions { Endpoint = new Uri("https://api.groq.com/openai/v1") });
+        ChatCompletion completion = await groq.CompleteChatAsync(prompt);
+        return completion.Content[0].Text.Trim();
+    }
+
+    string? openAiKey = Environment.GetEnvironmentVariable("OPENAI_API_KEY");
+    if (!string.IsNullOrWhiteSpace(openAiKey))
+    {
+        ChatClient openAi = new(model: "gpt-4.1-mini", apiKey: openAiKey);
+        ChatCompletion completion = await openAi.CompleteChatAsync(prompt);
+        return completion.Content[0].Text.Trim();
+    }
+
+    HttpClient http = new() { BaseAddress = new Uri("http://localhost:11434"), Timeout = TimeSpan.FromMinutes(5) };
     var request = new
     {
         model = "llama3.2:1b",
         stream = false,
         messages = new[] { new { role = "user", content = prompt } }
     };
-
     using StringContent content = new(JsonSerializer.Serialize(request), Encoding.UTF8, "application/json");
     using HttpResponseMessage response = await http.PostAsync("/api/chat", content);
     response.EnsureSuccessStatusCode();

@@ -4,13 +4,13 @@
 
 An **embedding** is a numeric vector that represents text. Similar texts produce vectors that point in similar directions. Search systems compare embeddings to find related orders or products.
 
-Ollama can return embeddings from `POST /api/embeddings`. This lab embeds two Northwind Retail phrases and prints the vector length plus a cosine similarity score.
+OpenAI can return embeddings from `EmbeddingClient`. Ollama can return embeddings from `POST /api/embeddings`. Groq currently has no embedding model in this LearnPath, so a Groq-only setup uses the local Ollama embedding model. This lab embeds two Northwind Retail phrases and prints the vector length plus a cosine similarity score.
 
 ## 2. Goal
 
 Create a .NET 10 console application named `OrderEmbeddings`.
 
-When Ollama is running, the application must print:
+When OpenAI or Ollama is available, the application must print:
 
 - A vector length greater than 0
 - A cosine similarity between the two phrases
@@ -18,11 +18,12 @@ When Ollama is running, the application must print:
 ## 3. Prerequisites
 
 - .NET 10 SDK
-- Ollama with `nomic-embed-text` at `localhost:11434`
+- An OpenAI API key, or Ollama with `nomic-embed-text` at `localhost:11434`
 - PowerShell or another terminal
 
 ```powershell
 dotnet --version
+$env:OPENAI_API_KEY = "<your-openai-key>"
 docker start learnpath-ollama
 docker exec learnpath-ollama ollama pull nomic-embed-text
 ```
@@ -38,6 +39,7 @@ mkdir C:\LearnPath\Module05\Lab13
 cd C:\LearnPath\Module05\Lab13
 dotnet new console -n OrderEmbeddings -f net10.0
 cd OrderEmbeddings
+dotnet add package OpenAI --version 2.15.0
 ```
 
 ### Step 2 – Replace Program.cs
@@ -45,16 +47,25 @@ cd OrderEmbeddings
 ```csharp
 using System.Text;
 using System.Text.Json;
+using OpenAI.Embeddings;
 
-HttpClient http = new() { BaseAddress = new Uri("http://localhost:11434"), Timeout = TimeSpan.FromMinutes(5) };
-float[] tea = await EmbedAsync(http, "Northwind Retail order for masala tea");
-float[] mug = await EmbedAsync(http, "Northwind Retail order for ceramic mug");
+float[] tea = await EmbedAsync("Northwind Retail order for masala tea");
+float[] mug = await EmbedAsync("Northwind Retail order for ceramic mug");
 
 Console.WriteLine($"Vector length {tea.Length}");
 Console.WriteLine($"Cosine similarity {Cosine(tea, mug):0.000}");
 
-static async Task<float[]> EmbedAsync(HttpClient http, string text)
+static async Task<float[]> EmbedAsync(string text)
 {
+    string? openAiKey = Environment.GetEnvironmentVariable("OPENAI_API_KEY");
+    if (!string.IsNullOrWhiteSpace(openAiKey))
+    {
+        EmbeddingClient client = new(model: "text-embedding-3-small", apiKey: openAiKey);
+        OpenAIEmbedding embedding = await client.GenerateEmbeddingAsync(text);
+        return embedding.ToFloats().ToArray();
+    }
+
+    HttpClient http = new() { BaseAddress = new Uri("http://localhost:11434"), Timeout = TimeSpan.FromMinutes(5) };
     var request = new { model = "nomic-embed-text", prompt = text };
     using StringContent content = new(JsonSerializer.Serialize(request), Encoding.UTF8, "application/json");
     using HttpResponseMessage response = await http.PostAsync("/api/embeddings", content);
@@ -100,4 +111,4 @@ Cosine similarity 0.812
 1. Confirm the vector length is greater than 0.
 2. Confirm a cosine similarity is printed.
 3. Embed the same tea sentence twice and confirm the similarity is about `1.000`.
-4. Stop Ollama and rerun. The application must fail to connect.
+4. If `OPENAI_API_KEY` is not set, stop Ollama and rerun. The application must fail to connect.
