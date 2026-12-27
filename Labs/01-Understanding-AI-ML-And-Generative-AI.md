@@ -2,27 +2,21 @@
 
 ## 1. Context
 
-Northwind Retail uses software to help the warehouse. Not every helper is the same kind of system.
+Northwind Retail uses software in the warehouse, the catalog, and customer service. Those helpers are not the same kind of system.
 
-- **Artificial intelligence (AI)** is the broad goal: software that performs a task that normally needs human judgment.
-- **Machine learning (ML)** is one way to build AI. The system learns a pattern from examples, such as predicting demand for `SKU-TEA`.
-- **Generative AI** is a kind of model that creates new content, such as a customer reply about `ORD-1001`.
+- **Artificial intelligence (AI)** is the broad goal: software that performs a task that normally needs human judgment. A rules engine that routes a ticket or packs a `WH-NORTH` shipment can still be AI when it follows explicit decisions.
+- **Machine learning (ML)** is one way to build AI. The system learns a pattern from examples, such as forecasting demand for `SKU-TEA` or scoring a photo of `SKU-MUG`.
+- **Generative AI** is a kind of model that creates new content. Drafting a reply about `ORD-1001` or writing a Contoso Cafe restock email produces text that did not exist as a stored record.
 
-A rules engine that prints `ORD-1001` is automation. A demand forecast trained on past orders is ML. A model that writes a new packing note is Generative AI.
+A lookup that prints the stored total `32.08` is automation. A demand forecast trained on past orders is ML. A model that writes a new packing note is Generative AI. Generative AI still learns from examples, and then it creates content.
 
-This lab classifies three Northwind Retail tasks in C#.
+This lab classifies several Northwind Retail tasks in C#. It also rejects an unknown task and an empty task name so the classifier cannot invent a label.
 
 ## 2. Goal
 
 Create a .NET 10 console application named `AiMlGenAi`.
 
-When the application runs, it must print:
-
-```text
-Classify ticket: AI
-Forecast SKU-TEA demand: ML
-Draft ORD-1001 reply: GenAI
-```
+When the application runs, it must print labels for known warehouse, catalog, and customer-service tasks, then reject an unknown task and an empty task.
 
 ## 3. Prerequisites
 
@@ -33,7 +27,7 @@ Draft ORD-1001 reply: GenAI
 dotnet --version
 ```
 
-This lab is self-contained.
+This lab is self-contained. It does not call a model.
 
 ## 4. Step-by-Step Practice
 
@@ -49,18 +43,45 @@ cd AiMlGenAi
 ### Step 2 – Replace Program.cs
 
 ```csharp
-Classify("Classify ticket", learnsFromExamples: false, createsNewContent: false);
-Classify("Forecast SKU-TEA demand", learnsFromExamples: true, createsNewContent: false);
-Classify("Draft ORD-1001 reply", learnsFromExamples: true, createsNewContent: true);
+Classify("Classify ticket");
+Classify("Forecast SKU-TEA demand");
+Classify("Draft ORD-1001 reply");
+Classify("Pack WH-NORTH shipment");
+Classify("Write Contoso Cafe restock email");
+Classify("Score SKU-MUG photo");
+Classify("Predict weather");
+Classify("   ");
 
-static void Classify(string task, bool learnsFromExamples, bool createsNewContent)
+static void Classify(string task)
 {
-    string kind = createsNewContent ? "GenAI" : learnsFromExamples ? "ML" : "AI";
+    if (string.IsNullOrWhiteSpace(task))
+    {
+        Console.WriteLine("Task '': rejected");
+        return;
+    }
+
+    string? kind = task switch
+    {
+        "Classify ticket" => "AI",
+        "Pack WH-NORTH shipment" => "AI",
+        "Forecast SKU-TEA demand" => "ML",
+        "Score SKU-MUG photo" => "ML",
+        "Draft ORD-1001 reply" => "GenAI",
+        "Write Contoso Cafe restock email" => "GenAI",
+        _ => null
+    };
+
+    if (kind is null)
+    {
+        Console.WriteLine($"Task '{task}': unknown");
+        return;
+    }
+
     Console.WriteLine($"{task}: {kind}");
 }
 ```
 
-The classifier uses two questions: does the task learn from examples, and does it create new content? Generative AI does both. Traditional ML learns a prediction. A rule-based classifier can still be AI without training a model.
+The classifier uses a known-task table. Ticket routing and packing follow rules, so they print `AI`. Demand forecasting and photo scoring learn from examples, so they print `ML`. Reply drafting and restock-email writing create new text, so they print `GenAI`. A task that is not in the table prints `unknown`. An empty name is rejected before classification.
 
 ### Step 3 – Build
 
@@ -80,11 +101,18 @@ dotnet run
 Classify ticket: AI
 Forecast SKU-TEA demand: ML
 Draft ORD-1001 reply: GenAI
+Pack WH-NORTH shipment: AI
+Write Contoso Cafe restock email: GenAI
+Score SKU-MUG photo: ML
+Task 'Predict weather': unknown
+Task '': rejected
 ```
 
 ## 7. Verification
 
-1. Confirm the three tasks print `AI`, `ML`, and `GenAI`.
-2. Change the reply task so `createsNewContent` is `false`. It must print `ML`. Restore the original value.
-3. Confirm the lab does not call an external model.
-4. Write one sentence that explains why drafting a reply is Generative AI.
+1. Confirm the ticket and packing tasks print `AI`.
+2. Confirm the demand and photo tasks print `ML`.
+3. Confirm the reply and restock-email tasks print `GenAI`.
+4. Confirm `Predict weather` prints `unknown`.
+5. Confirm the empty task is rejected.
+6. Confirm the lab does not call an external model.

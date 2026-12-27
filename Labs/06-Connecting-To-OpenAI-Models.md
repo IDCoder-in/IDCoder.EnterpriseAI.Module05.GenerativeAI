@@ -604,6 +604,8 @@ If the OpenAI key is missing, `OpenAIIntegration` throws `OpenAI API key is not 
 
 If the Groq key is missing, `GroqIntegration` throws `Groq API key is not configured.`
 
+Variations and corner cases: after the first `ORD-1001` prompt, send a second prompt such as `What is the SKU-TEA price? Reply with 12.50.` Then send an empty prompt and confirm `Please enter a valid question.` Type `exit` to leave the loop.
+
 ## 7. Verification
 
 1. Confirm `OpenAIIntegration` refuses to run when the OpenAI key is missing.

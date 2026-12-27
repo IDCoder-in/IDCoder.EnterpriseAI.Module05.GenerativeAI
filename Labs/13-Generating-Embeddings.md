@@ -4,16 +4,15 @@
 
 An **embedding** is a numeric vector that represents text. Similar texts produce vectors that point in similar directions. Search systems compare embeddings to find related orders or products.
 
-OpenAI can return embeddings from `EmbeddingClient`. Ollama can return embeddings from `POST /api/embeddings`. Groq currently has no embedding model in this LearnPath, so a Groq-only setup uses the local Ollama embedding model. This lab embeds two Northwind Retail phrases and prints the vector length plus a cosine similarity score.
+`masala tea hot drink SKU-TEA` should sit close to `Northwind masala tea beverage`. `ceramic mug cup SKU-MUG` should sit farther from the tea phrases. Embedding the same tea sentence twice should score near `1.000`. Empty text cannot be embedded.
+
+OpenAI can return embeddings from `text-embedding-3-small`. Ollama can return embeddings from `nomic-embed-text`. Groq currently has no embedding model in this LearnPath, so a Groq-only setup uses the local Ollama embedding model.
 
 ## 2. Goal
 
 Create a .NET 10 console application named `OrderEmbeddings`.
 
-When OpenAI or Ollama is available, the application must print:
-
-- A vector length greater than 0
-- A cosine similarity between the two phrases
+When OpenAI or Ollama is available, the application must print a vector length greater than 0, tea-to-tea and tea-to-mug similarity scores, and reject empty text.
 
 ## 3. Prerequisites
 
@@ -28,6 +27,13 @@ docker start learnpath-ollama
 docker exec learnpath-ollama ollama pull nomic-embed-text
 ```
 
+If the container does not exist yet:
+
+```powershell
+docker run -d --name learnpath-ollama -p 11434:11434 ollama/ollama
+docker exec learnpath-ollama ollama pull nomic-embed-text
+```
+
 This lab is self-contained.
 
 ## 4. Step-by-Step Practice
@@ -39,49 +45,77 @@ mkdir C:\LearnPath\Module05\Lab13
 cd C:\LearnPath\Module05\Lab13
 dotnet new console -n OrderEmbeddings -f net10.0
 cd OrderEmbeddings
-dotnet add package OpenAI --version 2.15.0
+dotnet add package Microsoft.Extensions.AI --version 11.1.0
+dotnet add package Microsoft.Extensions.AI.OpenAI --version 11.1.0
 ```
 
 ### Step 2 – Replace Program.cs
 
 ```csharp
-using System.Text;
-using System.Text.Json;
+using System.ClientModel;
+using Microsoft.Extensions.AI;
+using OpenAI;
 using OpenAI.Embeddings;
 
-float[] tea = await EmbedAsync("Northwind Retail order for masala tea");
-float[] mug = await EmbedAsync("Northwind Retail order for ceramic mug");
+string? openAiKey = Environment.GetEnvironmentVariable("OPENAI_API_KEY");
+Console.WriteLine(string.IsNullOrWhiteSpace(openAiKey) ? "Provider: ollama" : "Provider: openai");
 
-Console.WriteLine($"Vector length {tea.Length}");
-Console.WriteLine($"Cosine similarity {Cosine(tea, mug):0.000}");
+IEmbeddingGenerator<string, Embedding<float>> generator = CreateGenerator();
+await CompareAsync(generator, "tea-tea", "masala tea hot drink SKU-TEA", "Northwind masala tea beverage");
+await CompareAsync(generator, "tea-mug", "masala tea hot drink SKU-TEA", "ceramic mug cup SKU-MUG");
+await CompareAsync(generator, "mug-mug", "ceramic mug cup SKU-MUG", "Fabrikam Foods ceramic mug");
+await CompareAsync(generator, "empty", "masala tea hot drink SKU-TEA", "   ");
 
-static async Task<float[]> EmbedAsync(string text)
+static async Task CompareAsync(
+    IEmbeddingGenerator<string, Embedding<float>> generator,
+    string name,
+    string left,
+    string right)
+{
+    if (string.IsNullOrWhiteSpace(left) || string.IsNullOrWhiteSpace(right))
+    {
+        Console.WriteLine("Empty text: rejected");
+        return;
+    }
+
+    Embedding<float> leftEmbedding = await generator.GenerateAsync(left);
+    Embedding<float> rightEmbedding = await generator.GenerateAsync(right);
+    Console.WriteLine($"{name} vector length {leftEmbedding.Vector.Length}");
+    Console.WriteLine($"{name} cosine {Cosine(leftEmbedding.Vector.Span, rightEmbedding.Vector.Span):0.000}");
+}
+
+static IEmbeddingGenerator<string, Embedding<float>> CreateGenerator()
 {
     string? openAiKey = Environment.GetEnvironmentVariable("OPENAI_API_KEY");
     if (!string.IsNullOrWhiteSpace(openAiKey))
     {
-        EmbeddingClient client = new(model: "text-embedding-3-small", apiKey: openAiKey);
-        OpenAIEmbedding embedding = await client.GenerateEmbeddingAsync(text);
-        return embedding.ToFloats().ToArray();
+        return new EmbeddingClient("text-embedding-3-small", openAiKey).AsIEmbeddingGenerator();
     }
 
-    HttpClient http = new() { BaseAddress = new Uri("http://localhost:11434"), Timeout = TimeSpan.FromMinutes(5) };
-    var request = new { model = "nomic-embed-text", prompt = text };
-    using StringContent content = new(JsonSerializer.Serialize(request), Encoding.UTF8, "application/json");
-    using HttpResponseMessage response = await http.PostAsync("/api/embeddings", content);
-    response.EnsureSuccessStatusCode();
-    using JsonDocument document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-    return document.RootElement.GetProperty("embedding").EnumerateArray().Select(value => value.GetSingle()).ToArray();
+    return new EmbeddingClient(
+        model: "nomic-embed-text",
+        credential: new ApiKeyCredential("ollama"),
+        options: new OpenAIClientOptions { Endpoint = new Uri("http://localhost:11434/v1") })
+        .AsIEmbeddingGenerator();
 }
 
-static double Cosine(float[] left, float[] right)
+static double Cosine(ReadOnlySpan<float> left, ReadOnlySpan<float> right)
 {
-    double dot = left.Zip(right, (a, b) => a * b).Sum();
-    double leftNorm = Math.Sqrt(left.Sum(value => value * value));
-    double rightNorm = Math.Sqrt(right.Sum(value => value * value));
-    return dot / (leftNorm * rightNorm);
+    double dot = 0;
+    double leftNorm = 0;
+    double rightNorm = 0;
+    for (int i = 0; i < left.Length; i++)
+    {
+        dot += left[i] * right[i];
+        leftNorm += left[i] * left[i];
+        rightNorm += right[i] * right[i];
+    }
+
+    return dot / (Math.Sqrt(leftNorm) * Math.Sqrt(rightNorm));
 }
 ```
+
+The tea-tea pair should score higher than the tea-mug pair. The mug-mug pair is a second similar-product check. Empty text is rejected before the embedding call. Groq is not used.
 
 ### Step 3 – Build
 
@@ -97,18 +131,26 @@ dotnet run
 
 ## 6. Expected Output
 
-The exact numbers vary by model. The output must look similar to:
+The exact scores vary by model. Ollama `nomic-embed-text` prints vector length `768`. The output must look similar to:
 
 ```text
-Vector length 768
-Cosine similarity 0.812
+Provider: ollama
+tea-tea vector length 768
+tea-tea cosine 0.810
+tea-mug vector length 768
+tea-mug cosine 0.663
+mug-mug vector length 768
+mug-mug cosine 0.791
+Empty text: rejected
 ```
 
-`Vector length` must be greater than 0.
+`tea-tea cosine` must be higher than `tea-mug cosine`. Every vector length must be greater than 0.
 
 ## 7. Verification
 
-1. Confirm the vector length is greater than 0.
-2. Confirm a cosine similarity is printed.
-3. Embed the same tea sentence twice and confirm the similarity is about `1.000`.
-4. If `OPENAI_API_KEY` is not set, stop Ollama and rerun. The application must fail to connect.
+1. Confirm the provider is `openai` or `ollama`.
+2. Confirm every vector length is greater than 0.
+3. Confirm tea-tea similarity is higher than tea-mug similarity.
+4. Confirm mug-mug similarity is printed.
+5. Confirm empty text is rejected.
+6. Confirm Groq is not used for embeddings.
