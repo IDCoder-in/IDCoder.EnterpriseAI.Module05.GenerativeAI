@@ -2,57 +2,48 @@
 
 ## 1. Context
 
-Azure OpenAI hosts OpenAI models in an Azure resource. The application needs:
+**Azure OpenAI** offers OpenAI models as a service inside **your own Azure subscription**. The models are similar to the ones in Lab 06. What changes is the *address*, the *name you use* and the *way you sign in*.
 
-- `AZURE_OPENAI_ENDPOINT`, such as `https://<resource>.openai.azure.com/`
-- `AZURE_OPENAI_API_KEY`
-- `AZURE_OPENAI_DEPLOYMENT`, the deployment name you created in Azure
+> **Concept – public library or company library.** OpenAI's API is a public library: one address for everybody, and you ask for a book by its title. Azure OpenAI is a private library inside your company building: your own address, your own access rules, and **your own labels on the shelves**.
 
-`AzureOpenAIClient` uses those values and then exposes a chat client. This LearnPath also keeps a local path so the lab can run on a laptop. When the Azure variables are missing, the application uses Groq, then OpenAI, then Ollama, and prints `Provider: local-groq`, `Provider: local-openai`, or `Provider: local-ollama`.
+| | OpenAI | Azure OpenAI |
+|---|---|---|
+| Address | The same for everybody | Your resource: `https://<resource>.openai.azure.com/` |
+| You ask for | A model name, `gpt-4.1-mini` | Your **deployment** name, for example `support-chat` |
+| Sign in with | API key | API key **or** Microsoft Entra ID (no key) |
+| Region and network | The provider decides | You choose the region and can use private networking |
+| Bill | OpenAI | Your Azure subscription |
 
-The lab asks two Northwind questions: one about `ORD-1001` and one about `SKU-TEA`. An empty prompt is rejected. Passing `--require-azure` with a missing endpoint throws `AZURE_OPENAI_ENDPOINT is required.`
+> **Concept – deployment.** In Azure you first *deploy* a model and give that deployment a name. Your code uses the **deployment name**. Using the model name instead is the number one beginner mistake, and results in HTTP 404.
 
 ## 2. Goal
 
-Create a .NET 10 console application named `AzureOpenAiChat`.
-
-When Azure is configured, the application must print `Provider: azure-openai` and non-empty replies for two prompts.
-
-When Azure is not configured, the application must use the local fallback and still answer both prompts.
-
-When the application is forced into Azure mode with a missing endpoint, it must stop with an error that names `AZURE_OPENAI_ENDPOINT`.
+- See exactly how the Azure request address is built.
+- Check the configuration and get a clear message when something is missing.
+- Compare key sign-in with keyless sign-in.
+- Send a prompt, if you have an Azure OpenAI resource.
 
 ## 3. Prerequisites
 
 - .NET 10 SDK
-- Docker Desktop
-- A Groq API key, an OpenAI API key, or Ollama with `llama3.2:1b`
-- Optional Azure OpenAI resource, key, and chat deployment
 - PowerShell or another terminal
+- For part 3 only: an Azure subscription with an Azure OpenAI resource and one chat model deployment
 
-```powershell
-dotnet --version
-docker start learnpath-ollama
-$env:GROQ_API_KEY = "<your-groq-key>"
-$env:AZURE_OPENAI_ENDPOINT = "https://<resource>.openai.azure.com/"
-$env:AZURE_OPENAI_API_KEY = "<your-azure-openai-key>"
-$env:AZURE_OPENAI_DEPLOYMENT = "<deployment-name>"
-```
+**No Azure subscription?** Parts 1 and 2 run without one and contain the important ideas. Part 3 then explains what is missing and makes no call.
 
-If the Ollama container does not exist yet:
-
-```powershell
-docker run -d --name learnpath-ollama -p 11434:11434 ollama/ollama
-docker exec learnpath-ollama ollama pull llama3.2:1b
-```
-
-Never commit a key. Leave the Azure variables unset to use the local path.
-
-This lab is self-contained.
+This lab stands alone. You do not need code from any other lab.
 
 ## 4. Step-by-Step Practice
 
-### Step 1 – Create the project
+### Step 1 – Create the Azure resource (optional)
+
+1. In the [Azure portal](https://portal.azure.com/), create an **Azure OpenAI** resource.
+2. Open it in the Azure AI Foundry portal, choose **Deployments**, and deploy a chat model. Give the deployment a name such as `support-chat`.
+3. Copy the **endpoint** and one **key** from the resource's *Keys and Endpoint* page.
+
+Portal names change from time to time, but you always need these three values: endpoint, key, deployment name.
+
+### Step 2 – Create the project
 
 ```powershell
 mkdir C:\LearnPath\Module05\Lab07
@@ -60,150 +51,270 @@ cd C:\LearnPath\Module05\Lab07
 dotnet new console -n AzureOpenAiChat -f net10.0
 cd AzureOpenAiChat
 dotnet add package Azure.AI.OpenAI --version 2.1.0
-dotnet add package Microsoft.Extensions.AI --version 11.1.0
-dotnet add package Microsoft.Extensions.AI.OpenAI --version 11.1.0
+dotnet add package Azure.Identity --version 1.13.2
 ```
 
-### Step 2 – Replace Program.cs
+**Replace the entire file:** `Program.cs`
+
+```csharp
+// dotnet run        -> runs every part
+// dotnet run -- 2   -> runs only part 2
+Console.OutputEncoding = System.Text.Encoding.UTF8;   // show é, ₹ and emoji correctly
+string only = args.FirstOrDefault() ?? "all";
+```
+
+Each step below adds one small file (one idea) and one line here, so you can run the ideas one at a time.
+
+### Step 3 – How the address differs
+
+**Create:** `Addresses.cs`
+
+```csharp
+public static class Addresses
+{
+    private static string OpenAi() => "https://api.openai.com/v1/chat/completions";
+
+    private static string Azure(string resource, string deployment, string apiVersion) =>
+        $"https://{resource}.openai.azure.com/openai/deployments/{deployment}/chat/completions?api-version={apiVersion}";
+
+    public static Task RunAsync()
+    {
+        Console.WriteLine("OpenAI, any model (the model name is in the JSON body):");
+        Console.WriteLine("  " + OpenAi());
+        Console.WriteLine("Azure, support team:");
+        Console.WriteLine("  " + Azure("contoso-ai", "support-chat", "2024-10-21"));
+        Console.WriteLine("Azure, same resource, other deployment:");
+        Console.WriteLine("  " + Azure("contoso-ai", "cheap-classifier", "2024-10-21"));
+        Console.WriteLine("Azure, resource in another region:");
+        Console.WriteLine("  " + Azure("contoso-ai-europe", "support-chat", "2024-10-21"));
+        return Task.CompletedTask;
+    }
+}
+```
+
+Add this line at the end of `Program.cs`, then run it:
+
+```csharp
+if (only is "all" or "1") await Addresses.RunAsync();
+```
+
+```powershell
+dotnet run -- 1
+```
+
+Output:
+
+```text
+OpenAI, any model (the model name is in the JSON body):
+  https://api.openai.com/v1/chat/completions
+Azure, support team:
+  https://contoso-ai.openai.azure.com/openai/deployments/support-chat/chat/completions?api-version=2024-10-21
+Azure, same resource, other deployment:
+  https://contoso-ai.openai.azure.com/openai/deployments/cheap-classifier/chat/completions?api-version=2024-10-21
+Azure, resource in another region:
+  https://contoso-ai-europe.openai.azure.com/openai/deployments/support-chat/chat/completions?api-version=2024-10-21
+```
+
+**Read the output.** In Azure the deployment is part of the *address*. This has a practical benefit: an administrator can point `support-chat` at a newer model, and your code does not change.
+
+### Step 4 – Check the configuration first
+
+> **Concept – fail early, fail clearly.** Without a check, a missing setting appears later as a confusing error deep inside a library. With a check, the program tells you exactly what to fix.
+
+**Create:** `AzureSettings.cs`
+
+```csharp
+public sealed record AzureSettings(string? Endpoint, string? ApiKey, string? Deployment)
+{
+    public static AzureSettings FromEnvironment() => new(
+        Environment.GetEnvironmentVariable("AZURE_OPENAI_ENDPOINT"),
+        Environment.GetEnvironmentVariable("AZURE_OPENAI_API_KEY"),
+        Environment.GetEnvironmentVariable("AZURE_OPENAI_DEPLOYMENT"));
+
+    // Returns every problem at once, so the user does not fix them one by one.
+    public List<string> Problems()
+    {
+        List<string> problems = [];
+        if (string.IsNullOrWhiteSpace(Endpoint)) problems.Add("AZURE_OPENAI_ENDPOINT is missing");
+        else if (!Uri.TryCreate(Endpoint, UriKind.Absolute, out Uri? uri) || uri.Scheme != "https")
+            problems.Add("AZURE_OPENAI_ENDPOINT must be a full https:// address");
+        if (string.IsNullOrWhiteSpace(Deployment)) problems.Add("AZURE_OPENAI_DEPLOYMENT is missing");
+        return problems;
+    }
+
+    // An empty key is allowed: it means "sign in with Microsoft Entra ID".
+    public string SignIn => string.IsNullOrWhiteSpace(ApiKey) ? "Microsoft Entra ID (keyless)" : "API key";
+
+    public static Task RunAsync()
+    {
+        (string Label, AzureSettings Settings)[] cases =
+        [
+            ("nothing set", new(null, null, null)),
+            ("https:// forgotten", new("contoso-ai.openai.azure.com", "key", "support-chat")),
+            ("deployment forgotten", new("https://contoso-ai.openai.azure.com/", "key", "")),
+            ("complete, with key", new("https://contoso-ai.openai.azure.com/", "key", "support-chat")),
+            ("complete, no key", new("https://contoso-ai.openai.azure.com/", null, "support-chat"))
+        ];
+        foreach (var (label, settings) in cases)
+        {
+            List<string> problems = settings.Problems();
+            Console.WriteLine($"{label,-21}: " + (problems.Count == 0 ? $"OK, sign in with {settings.SignIn}" : string.Join("; ", problems)));
+        }
+        return Task.CompletedTask;
+    }
+}
+```
+
+Add this line at the end of `Program.cs`, then run it:
+
+```csharp
+if (only is "all" or "2") await AzureSettings.RunAsync();
+```
+
+```powershell
+dotnet run -- 2
+```
+
+Output:
+
+```text
+nothing set          : AZURE_OPENAI_ENDPOINT is missing; AZURE_OPENAI_DEPLOYMENT is missing
+https:// forgotten   : AZURE_OPENAI_ENDPOINT must be a full https:// address
+deployment forgotten : AZURE_OPENAI_DEPLOYMENT is missing
+complete, with key   : OK, sign in with API key
+complete, no key     : OK, sign in with Microsoft Entra ID (keyless)
+```
+
+### Step 5 – Key or keyless, then call
+
+> **Concept – keyless sign-in.** A key is a password that can leak and must be replaced regularly. With **Microsoft Entra ID**, your app proves its identity to Azure and gets a short-lived token. There is no secret to store. `DefaultAzureCredential` uses your `az login` on your laptop and the app's *managed identity* in Azure, with the same code. Your account needs the role **Cognitive Services OpenAI User** on the resource.
+
+**Create:** `AzureChat.cs`
 
 ```csharp
 using System.ClientModel;
-using Azure;
 using Azure.AI.OpenAI;
-using Microsoft.Extensions.AI;
-using OpenAI;
+using Azure.Identity;
 using OpenAI.Chat;
 
-string? endpoint = Environment.GetEnvironmentVariable("AZURE_OPENAI_ENDPOINT");
-string? apiKey = Environment.GetEnvironmentVariable("AZURE_OPENAI_API_KEY");
-string? deployment = Environment.GetEnvironmentVariable("AZURE_OPENAI_DEPLOYMENT");
-bool azureReady = !string.IsNullOrWhiteSpace(endpoint)
-    && !string.IsNullOrWhiteSpace(apiKey)
-    && !string.IsNullOrWhiteSpace(deployment);
-
-IChatClient chat;
-if (azureReady)
+public static class AzureChat
 {
-    Console.WriteLine("Provider: azure-openai");
-    AzureOpenAIClient azureClient = new(new Uri(endpoint!), new AzureKeyCredential(apiKey!));
-    chat = azureClient.GetChatClient(deployment!).AsIChatClient();
-}
-else
-{
-    chat = CreateLocalChatClient();
-}
-
-await AskAsync(chat, "Summarize order ORD-1001 for Northwind Retail. The total is 32.08. Reply in one sentence.");
-await AskAsync(chat, "What is the SKU-TEA price for Northwind Retail? Reply with 12.50 in one sentence.");
-await AskAsync(chat, "   ");
-
-if (args.Contains("--require-azure") && string.IsNullOrWhiteSpace(endpoint))
-{
-    throw new InvalidOperationException("AZURE_OPENAI_ENDPOINT is required.");
-}
-
-if (args.Contains("--require-azure") && string.IsNullOrWhiteSpace(apiKey))
-{
-    throw new InvalidOperationException("AZURE_OPENAI_API_KEY is required.");
-}
-
-if (args.Contains("--require-azure") && string.IsNullOrWhiteSpace(deployment))
-{
-    throw new InvalidOperationException("AZURE_OPENAI_DEPLOYMENT is required.");
-}
-
-static async Task AskAsync(IChatClient chat, string prompt)
-{
-    if (string.IsNullOrWhiteSpace(prompt))
+    public static async Task RunAsync()
     {
-        Console.WriteLine("Prompt '': rejected");
-        return;
-    }
-
-    ChatResponse response = await chat.GetResponseAsync(
-        prompt,
-        new ChatOptions { MaxOutputTokens = 80, Temperature = 0.2f });
-    string text = string.IsNullOrWhiteSpace(response.Text) ? "(empty)" : response.Text.Trim();
-    Console.WriteLine($"Prompt: {prompt}");
-    Console.WriteLine($"Reply: {text}");
-}
-
-static IChatClient CreateLocalChatClient()
-{
-    string? groqKey = Environment.GetEnvironmentVariable("GROQ_API_KEY");
-    if (!string.IsNullOrWhiteSpace(groqKey))
-    {
-        Console.WriteLine("Provider: local-groq");
-        return new ChatClient(
-            model: "openai/gpt-oss-20b",
-            credential: new ApiKeyCredential(groqKey),
-            options: new OpenAIClientOptions { Endpoint = new Uri("https://api.groq.com/openai/v1") })
-            .AsIChatClient();
-    }
-
-    string? openAiKey = Environment.GetEnvironmentVariable("OPENAI_API_KEY");
-    if (!string.IsNullOrWhiteSpace(openAiKey))
-    {
-        Console.WriteLine("Provider: local-openai");
-        return new ChatClient("gpt-4.1-mini", openAiKey).AsIChatClient();
-    }
-
-    Console.WriteLine("Provider: local-ollama");
-    return new ChatClient(
-        model: "llama3.2:1b",
-        credential: new ApiKeyCredential("ollama"),
-        options: new OpenAIClientOptions
+        AzureSettings settings = AzureSettings.FromEnvironment();
+        List<string> problems = settings.Problems();
+        if (problems.Count > 0)
         {
-            Endpoint = new Uri("http://localhost:11434/v1"),
-            NetworkTimeout = TimeSpan.FromMinutes(3)
-        })
-        .AsIChatClient();
+            Console.WriteLine("Azure call skipped: " + string.Join("; ", problems));
+            return;
+        }
+
+        Uri endpoint = new(settings.Endpoint!);
+        AzureOpenAIClient azure = string.IsNullOrWhiteSpace(settings.ApiKey)
+            ? new(endpoint, new DefaultAzureCredential())            // keyless
+            : new(endpoint, new ApiKeyCredential(settings.ApiKey));  // key
+
+        ChatClient chat = azure.GetChatClient(settings.Deployment);  // the DEPLOYMENT name, not the model name
+        Console.WriteLine($"Signed in with {settings.SignIn}");
+
+        foreach (string question in new[] { "Name one kind of tea. Reply with the name only.", "What is 12 + 7? Reply with the number only." })
+        {
+            try
+            {
+                ChatCompletion reply = await chat.CompleteChatAsync(question);
+                Console.WriteLine($"{question} -> {reply.Content[0].Text}");
+            }
+            catch (ClientResultException ex)
+            {
+                Console.WriteLine($"HTTP {ex.Status}: " + (ex.Status switch
+                {
+                    401 => "wrong key, or a key from another resource",
+                    403 => "your account has no role on this resource, or the network blocks you",
+                    404 => "deployment not found. Did you use the model name by mistake?",
+                    429 => "the deployment's token-per-minute quota is used up",
+                    _ => ex.Message
+                }));
+            }
+        }
+    }
 }
 ```
 
-Azure is used only when all three variables are set. Otherwise the lab follows the LearnPath chat order: Groq, OpenAI, then Ollama. `--require-azure` is a separate corner case that names the first missing Azure variable.
+Add this line at the end of `Program.cs`, then run it:
 
-### Step 3 – Build
+```csharp
+if (only is "all" or "3") await AzureChat.RunAsync();
+```
 
 ```powershell
-dotnet build
+dotnet run -- 3
 ```
+
+Output **without** Azure settings:
+
+```text
+Azure call skipped: AZURE_OPENAI_ENDPOINT is missing; AZURE_OPENAI_DEPLOYMENT is missing
+```
+
+With an Azure resource, set the values and run part 3 again:
+
+```powershell
+$env:AZURE_OPENAI_ENDPOINT = "https://<resource>.openai.azure.com/"
+$env:AZURE_OPENAI_DEPLOYMENT = "<deployment-name>"
+$env:AZURE_OPENAI_API_KEY = "<your-azure-openai-key>"   # leave this out for keyless, and run: az login
+dotnet run -- 3
+```
+
+You should then see `Signed in with API key` (or `Microsoft Entra ID (keyless)`), followed by two short answers. The outputs printed in this lab were captured without an Azure subscription, so check this last step on your own resource.
 
 ## 5. Execution
 
-Local path:
+Run every part in order:
 
 ```powershell
 dotnet run
 ```
 
-Azure required-variable corner case:
+Or run one part, for example part 2:
 
 ```powershell
-dotnet run -- --require-azure
+dotnet run -- 2
+```
+
+Your finished `Program.cs`:
+
+```csharp
+// dotnet run        -> runs every part
+// dotnet run -- 2   -> runs only part 2
+Console.OutputEncoding = System.Text.Encoding.UTF8;   // show é, ₹ and emoji correctly
+string only = args.FirstOrDefault() ?? "all";
+
+if (only is "all" or "1") await Addresses.RunAsync();
+if (only is "all" or "2") await AzureSettings.RunAsync();
+if (only is "all" or "3") await AzureChat.RunAsync();
 ```
 
 ## 6. Expected Output
 
-The model text varies. With Azure unset and no hosted key, the output must look similar to:
-
-```text
-Provider: local-ollama
-Prompt: Summarize order ORD-1001 for Northwind Retail. The total is 32.08. Reply in one sentence.
-Reply: ORD-1001 for Northwind Retail totals 32.08.
-Prompt: What is the SKU-TEA price for Northwind Retail? Reply with 12.50 in one sentence.
-Reply: SKU-TEA is 12.50.
-Prompt '': rejected
-```
-
-If Azure is configured, the provider line is `Provider: azure-openai` and both prompts still print a reply.
-
-If you pass `--require-azure` without `AZURE_OPENAI_ENDPOINT`, the application throws `AZURE_OPENAI_ENDPOINT is required.`
+| Situation | What you see |
+|---|---|
+| Setting missing | Its exact name |
+| Endpoint without `https://` | "must be a full https:// address" |
+| Model name used as deployment name | HTTP 404 with a hint |
+| Key left empty | Keyless sign-in is used |
 
 ## 7. Verification
 
-1. Run without Azure variables and confirm the provider is `local-ollama`, `local-groq`, or `local-openai`.
-2. Confirm both prompts print a non-empty reply.
-3. Confirm the empty prompt is rejected.
-4. Run `dotnet run -- --require-azure` with Azure variables unset and confirm the named endpoint error.
-5. If you have Azure OpenAI, set the three variables and confirm `Provider: azure-openai`.
+1. In part 1, find the deployment name inside the Azure address. It does not appear in the OpenAI address.
+2. Part 2 reports **both** missing settings for "nothing set", not only the first.
+3. **Try it.** Set only `AZURE_OPENAI_ENDPOINT` to `http://test` and run part 3. Is the message helpful?
+4. **Try it (with Azure).** Change the deployment name to `wrong` and confirm the 404 hint.
+5. **Think.** Your company must keep customer data in the EU and does not allow stored passwords. Which two Azure features from this lab help?
+
+**Key takeaways**
+
+- Azure uses *your* endpoint and *your* deployment name.
+- Prefer keyless sign-in: there is nothing to leak.
+- Validate the configuration before the first call.
+
+Next: [Lab 08 – Running Local LLMs Using Ollama](08-Running-Local-LLMs-Using-Ollama.md)

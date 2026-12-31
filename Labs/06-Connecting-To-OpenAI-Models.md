@@ -2,617 +2,461 @@
 
 ## 1. Context
 
-Large language models such as GPT models can be accessed through hosted APIs. Instead of downloading and running a model locally, a .NET application sends a prompt over HTTPS and receives generated text.
+Hosted models are reached through an ordinary **HTTPS API**. There is no magic: you send JSON with your question, and JSON with the answer comes back.
 
-OpenAI hosts GPT models at `https://api.openai.com`. Groq hosts an OpenAI-compatible chat API at `https://api.groq.com/openai/v1`. Both can be called from C# with the official OpenAI .NET SDK and `ChatClient`. The application authenticates with an API key and never stores that key in source code.
+```text
+Your C# app ── POST /chat/completions + API key ──▶ Provider ──▶ Model
+            ◀──────── JSON with the answer ────────
+```
 
-This lab builds two console applications:
+Every call needs four things:
 
-1. `OpenAIIntegration` sends prompts to OpenAI.
-2. `GroqIntegration` sends the same kind of prompts to Groq.
+| Part | Meaning | Example |
+|---|---|---|
+| Endpoint | *Where* to send it | `https://api.openai.com/v1` |
+| API key | *Who* is paying | `sk-...` (a secret) |
+| Model | *Which* brain | `gpt-4.1-mini` |
+| Messages | *What* you want | "Write a greeting" |
 
-You will create keys, store them with .NET User Secrets, send a first prompt about order `ORD-1001`, reuse the client for more questions, try temperature and output-token settings, and handle common API errors.
+> **Concept – SDK.** A Software Development Kit is a library that writes the HTTP and JSON code for you. In this lab you make one call **without** the SDK, so you know what it hides, and then use the SDK.
 
-The request-response flow is:
-
-1. The user enters a prompt in the .NET application.
-2. The application passes the prompt to the OpenAI SDK.
-3. The SDK creates an HTTPS request and authenticates it with the API key.
-4. The selected model generates a response.
-5. The SDK returns the response, and the application displays it.
-
-| Component | Responsibility |
-| --- | --- |
-| .NET application | Accepts user input and displays generated output |
-| OpenAI SDK | Sends the request and reads the response |
-| API key | Authenticates the request |
-| Model | Processes the prompt and generates a response |
-| Prompt | Contains the instruction or question |
+Groq and Ollama copied OpenAI's request format. They are called **OpenAI-compatible**. That is why one SDK can talk to all three.
 
 ## 2. Goal
 
-Create two .NET 10 console applications:
-
-- `OpenAIIntegration`, which calls OpenAI model `gpt-4.1-mini`
-- `GroqIntegration`, which calls Groq model `openai/gpt-oss-20b`
-
-When the matching key is configured, each application must accept a prompt and print a non-empty model reply.
-
-When the OpenAI key is missing, `OpenAIIntegration` must stop with:
-
-```text
-OpenAI API key is not configured.
-```
-
-When the Groq key is missing, `GroqIntegration` must stop with:
-
-```text
-Groq API key is not configured.
-```
+- Create an API key and store it safely.
+- Make the same call with raw HTTP and with the SDK.
+- Switch provider by changing three values.
+- Use the three message roles: system, user and assistant.
+- Recognise the most common errors by their status code.
 
 ## 3. Prerequisites
 
-- Visual Studio 2022 or Visual Studio Code
-- .NET 10 SDK
-- Basic knowledge of C#, `async`/`await`, REST APIs, and JSON
-- An OpenAI account with API access, a Groq account with API access, or both
+- .NET 10 SDK (`dotnet --version` prints `10.0.x`)
 - PowerShell or another terminal
+- **One** AI provider: local Ollama (free, used for the outputs in this lab), a Groq API key, or an OpenAI API key
+
+Local setup with Docker Desktop. The `docker run` line is needed only the first time:
 
 ```powershell
-dotnet --version
+docker run -d --name learnpath-ollama -p 11434:11434 ollama/ollama
+docker start learnpath-ollama
+docker exec learnpath-ollama ollama pull qwen2.5:3b
 ```
 
-Useful resources:
+To use a hosted provider instead, set its key in the terminal. Never write a key in a source file.
 
-- OpenAI Platform: [https://platform.openai.com/](https://platform.openai.com/)
-- OpenAI API keys: [https://platform.openai.com/api-keys](https://platform.openai.com/api-keys)
-- OpenAI models: [https://platform.openai.com/docs/models](https://platform.openai.com/docs/models)
-- Official OpenAI .NET SDK: [https://github.com/openai/openai-dotnet](https://github.com/openai/openai-dotnet)
-- Groq Console: [https://console.groq.com/](https://console.groq.com/)
-- Groq API keys: [https://console.groq.com/keys](https://console.groq.com/keys)
-- Groq OpenAI-compatible API: [https://console.groq.com/docs/openai](https://console.groq.com/docs/openai)
+```powershell
+$env:GROQ_API_KEY = "<your-groq-key>"
+# or
+$env:OPENAI_API_KEY = "<your-openai-key>"
+```
 
-Never share a key or commit it to source control. Treat it like a password. Rotate it if it is exposed.
+This lab stands alone. You do not need code from any other lab.
 
-This lab is self-contained apart from the hosted APIs. Complete Example 1 if you have an OpenAI key. Complete Example 2 if you have a Groq key. Complete both when you have both keys.
+**No key yet?** You can still do the whole lab. Ollama answers in the same format, so parts 1–3 run locally. Part 4 needs only an internet connection.
 
 ## 4. Step-by-Step Practice
 
-## Example 1 – OpenAI
+### Step 1 – Create an API key (optional)
 
-### Step 1 – Create an OpenAI account and API key
+| | OpenAI | Groq |
+|---|---|---|
+| Sign in | <https://platform.openai.com/> | <https://console.groq.com/> |
+| Create a key | <https://platform.openai.com/api-keys> | <https://console.groq.com/keys> |
+| Payment | API billing is separate from a ChatGPT subscription | See the console for current free limits |
 
-1. Open [https://platform.openai.com/](https://platform.openai.com/) and sign in or create an account.
-2. Complete any required API billing or usage configuration.
-3. Open the API Keys section.
-4. Choose **Create new secret key** and give it a descriptive name, such as `IDCoder-GenerativeAI-Lab`.
-5. Generate the key and copy it immediately to a secure location.
+Copy the key when it is shown, because you cannot see it again.
 
-Expected result: you have an OpenAI API key available for local development.
+> **Concept – a key is a credit card.** Anyone who has it can spend your money. Never put it in source code, screenshots, chat or Git. If it leaks, delete it in the console and create a new one.
 
-### Step 2 – Create the OpenAI console application
+### Step 2 – Create the project
 
 ```powershell
 mkdir C:\LearnPath\Module05\Lab06
 cd C:\LearnPath\Module05\Lab06
-dotnet new console -n OpenAIIntegration -f net10.0
-cd OpenAIIntegration
-```
-
-Expected project structure:
-
-```text
-OpenAIIntegration/
-  OpenAIIntegration.csproj
-  Program.cs
-```
-
-### Step 3 – Install the OpenAI .NET SDK
-
-```powershell
+dotnet new console -n ConnectToHosted -f net10.0
+cd ConnectToHosted
 dotnet add package OpenAI --version 2.15.0
 dotnet add package Microsoft.Extensions.Configuration.UserSecrets --version 10.0.16
-dotnet list package
 ```
 
-The official SDK provides typed .NET APIs for communicating with OpenAI models. This avoids manually creating HTTP requests and deserializing JSON for the basic scenario.
-
-### Step 4 – Configure the OpenAI API key with User Secrets
-
-Do not place the API key in `Program.cs` or commit it in `appsettings.json`. For this local-development lab, use .NET User Secrets.
-
-```powershell
-dotnet user-secrets init
-dotnet user-secrets set "OpenAI:ApiKey" "<your-openai-key>"
-dotnet user-secrets list
-```
-
-Replace the placeholder with your real key. User Secrets stores development configuration outside the project tree. It is not an encrypted production secret store. `dotnet user-secrets list` prints the key, so do not paste that output into chat, tickets, or source control.
-
-If you already set `OPENAI_API_KEY` in the current terminal, the application can also read that environment variable. User Secrets remain the preferred local setting for this lab.
-
-### Step 5 – Configure the OpenAI client
-
-Open `Program.cs` and add the required namespaces:
+**Replace the entire file:** `Program.cs`
 
 ```csharp
-using Microsoft.Extensions.Configuration;
-using OpenAI.Chat;
+// dotnet run        -> runs every part
+// dotnet run -- 2   -> runs only part 2
+Console.OutputEncoding = System.Text.Encoding.UTF8;   // show é, ₹ and emoji correctly
+string only = args.FirstOrDefault() ?? "all";
 ```
 
-Build configuration and read the secret:
+Each step below adds one small file (one idea) and one line here, so you can run the ideas one at a time.
 
-```csharp
-IConfiguration configuration = new ConfigurationBuilder()
-    .AddUserSecrets<Program>()
-    .Build();
-
-string apiKey = configuration["OpenAI:ApiKey"]
-    ?? Environment.GetEnvironmentVariable("OPENAI_API_KEY")
-    ?? throw new InvalidOperationException("OpenAI API key is not configured.");
-```
-
-Create the chat client:
-
-```csharp
-ChatClient client = new(model: "gpt-4.1-mini", apiKey: apiKey);
-```
-
-`ChatClient` is the SDK client for chat completions. The model string selects the model, and the API key authenticates requests. Confirm that the selected model is available to your API account. Model names and availability can change.
-
-### Step 6 – Send your first prompt
-
-Add the following code after creating the client:
-
-```csharp
-Console.WriteLine("Enter your question:");
-string prompt = Console.ReadLine() ?? string.Empty;
-ChatCompletion completion = await client.CompleteChatAsync(prompt);
-Console.WriteLine();
-Console.WriteLine("OpenAI Response:");
-Console.WriteLine(completion.Content[0].Text);
-```
-
-The SDK sends the prompt, waits asynchronously for the completion, and exposes the generated text through the completion content.
-
-### Step 7 – Run the first OpenAI prompt
-
-```powershell
-dotnet run
-```
-
-Try this prompt:
-
-```text
-Summarize order ORD-1001 for Northwind Retail. The total is 32.08. Reply in one sentence.
-```
-
-Expected result: the console displays an AI-generated summary. The exact wording can vary between runs.
-
-### Step 8 – Make the OpenAI prompt interaction reusable
-
-Replace `Program.cs` with the following version. It accepts multiple prompts until the user types `exit`.
-
-```csharp
-using Microsoft.Extensions.Configuration;
-using OpenAI.Chat;
-
-IConfiguration configuration = new ConfigurationBuilder()
-    .AddUserSecrets<Program>()
-    .Build();
-
-string apiKey = configuration["OpenAI:ApiKey"]
-    ?? Environment.GetEnvironmentVariable("OPENAI_API_KEY")
-    ?? throw new InvalidOperationException("OpenAI API key is not configured.");
-
-ChatClient client = new(model: "gpt-4.1-mini", apiKey: apiKey);
-
-while (true)
-{
-    Console.Write("Enter your question (exit to quit): ");
-    string? prompt = Console.ReadLine();
-    if (prompt is null || prompt.Equals("exit", StringComparison.OrdinalIgnoreCase))
-    {
-        break;
-    }
-
-    if (string.IsNullOrWhiteSpace(prompt))
-    {
-        Console.WriteLine("Please enter a valid question.");
-        continue;
-    }
-
-    string response = await GetAIResponse(client, prompt);
-    Console.WriteLine();
-    Console.WriteLine("AI Response:");
-    Console.WriteLine(response);
-}
-
-static async Task<string> GetAIResponse(ChatClient client, string prompt)
-{
-    ChatCompletion completion = await client.CompleteChatAsync(prompt);
-    return completion.Content[0].Text;
-}
-```
-
-Run `dotnet run` again and ask several questions. The client is created once and reused for each prompt.
-
-### Step 9 – Experiment with OpenAI model parameters
-
-Temperature influences the variability of generated output. Lower values generally produce more focused and consistent responses. Higher values can produce more varied responses. Not every model supports temperature configuration.
-
-```csharp
-ChatCompletionOptions options = new()
-{
-    Temperature = 0.2f
-};
-
-ChatCompletion completion = await client.CompleteChatAsync(
-    "Explain microservices architecture.",
-    options);
-```
-
-Change `Temperature` to `0.9f` and compare responses to the same prompt. Treat the values as illustrative settings, not guarantees of a particular writing style.
-
-Maximum output tokens limit the amount of generated output. The output limit is not the same as the model's context window.
-
-```csharp
-ChatCompletionOptions options = new()
-{
-    MaxOutputTokenCount = 100
-};
-
-ChatCompletion completion = await client.CompleteChatAsync(
-    "Explain dependency injection in ASP.NET Core.",
-    options);
-```
-
-Try a larger output limit and compare response length. Check the model documentation for supported parameters and limits.
-
-To try these settings in the reusable application, replace the `GetAIResponse` call with a `CompleteChatAsync` call that passes `ChatCompletionOptions`.
-
-### Step 10 – Add OpenAI error handling
-
-API calls can fail because of invalid credentials, permission problems, rate limits, quota or billing limits, invalid request parameters, service errors, or network issues.
-
-| HTTP status / failure | Possible reason |
-| --- | --- |
-| 401 | Invalid or missing API key |
-| 403 | Insufficient permissions or access |
-| 429 | Rate limit or quota/billing limit |
-| 400 | Invalid request or unsupported parameter |
-| 5xx | Temporary server-side failure |
-| Network exception | Connectivity, DNS, or timeout issue |
-
-Update the reusable method with basic exception handling. Add `using System.ClientModel;` at the top of `Program.cs`.
-
-```csharp
-using System.ClientModel;
-
-static async Task<string> GetAIResponse(ChatClient client, string prompt)
-{
-    try
-    {
-        ChatCompletion completion = await client.CompleteChatAsync(prompt);
-        return completion.Content.Count > 0
-            ? completion.Content[0].Text
-            : "The model returned no text.";
-    }
-    catch (ClientResultException ex)
-    {
-        Console.WriteLine($"OpenAI API Error: {ex.Message}");
-        return "Unable to process your request.";
-    }
-    catch (Exception ex)
-    {
-        Console.WriteLine($"Unexpected Error: {ex.Message}");
-        return "Something went wrong.";
-    }
-}
-```
-
-This is a starting point. Production applications should classify errors, avoid exposing internal details to end users, and apply carefully bounded retries for transient failures.
-
-### Step 11 – Understand the OpenAI request and response
-
-A simplified chat-completion request conceptually contains a model and a list of messages:
-
-```json
-{
-  "model": "gpt-4.1-mini",
-  "messages": [
-    {
-      "role": "user",
-      "content": "Summarize order ORD-1001 for Northwind Retail. The total is 32.08."
-    }
-  ]
-}
-```
-
-A simplified response contains generated assistant content:
-
-```json
-{
-  "choices": [
-    {
-      "message": {
-        "role": "assistant",
-        "content": "ORD-1001 for Northwind Retail totals 32.08."
-      }
-    }
-  ]
-}
-```
-
-These JSON examples illustrate the concepts. The actual API response includes additional fields such as completion metadata and usage information. The SDK handles request serialization and response deserialization.
-
-## Example 2 – Groq
-
-Groq uses the same `ChatClient` type as OpenAI. The required changes are the API key, the model name, and the Groq endpoint `https://api.groq.com/openai/v1`.
-
-### Step 12 – Create a Groq account and API key
-
-1. Open [https://console.groq.com/](https://console.groq.com/) and sign in or create an account.
-2. Open [https://console.groq.com/keys](https://console.groq.com/keys).
-3. Create an API key and give it a descriptive name, such as `IDCoder-GenerativeAI-Lab`.
-4. Copy the key immediately to a secure location.
-
-Expected result: you have a Groq API key available for local development.
-
-### Step 13 – Create the Groq console application
-
-```powershell
-cd C:\LearnPath\Module05\Lab06
-dotnet new console -n GroqIntegration -f net10.0
-cd GroqIntegration
-```
-
-Expected project structure:
-
-```text
-GroqIntegration/
-  GroqIntegration.csproj
-  Program.cs
-```
-
-### Step 14 – Install the OpenAI .NET SDK for Groq
-
-```powershell
-dotnet add package OpenAI --version 2.15.0
-dotnet add package Microsoft.Extensions.Configuration.UserSecrets --version 10.0.16
-dotnet list package
-```
-
-Groq exposes an OpenAI-compatible chat API, so the same SDK can call Groq after you set the Groq endpoint.
-
-### Step 15 – Configure the Groq API key with User Secrets
+Store the key with **User Secrets**. This keeps it in your Windows profile, outside the project folder, so it cannot be committed by accident:
 
 ```powershell
 dotnet user-secrets init
 dotnet user-secrets set "Groq:ApiKey" "<your-groq-key>"
-dotnet user-secrets list
+dotnet user-secrets set "OpenAI:ApiKey" "<your-openai-key>"
 ```
 
-Replace the placeholder with your real key. Do not paste `dotnet user-secrets list` output into chat, tickets, or source control.
+User Secrets are for development only. They are not encrypted. In production use a secret store such as Azure Key Vault.
 
-If you already set `GROQ_API_KEY` in the current terminal, the application can also read that environment variable.
-
-### Step 16 – Configure the Groq client
-
-Replace `Program.cs` with:
+**Create:** `Provider.cs`
 
 ```csharp
-using System.ClientModel;
+using System.Reflection;
 using Microsoft.Extensions.Configuration;
-using OpenAI;
-using OpenAI.Chat;
 
-IConfiguration configuration = new ConfigurationBuilder()
-    .AddUserSecrets<Program>()
-    .Build();
+// Everything that differs between providers fits in one small record.
+public sealed record Provider(string Name, string Endpoint, string Model, string ApiKey)
+{
+    public static Provider Pick()
+    {
+        IConfiguration config = new ConfigurationBuilder()
+            .AddUserSecrets(Assembly.GetExecutingAssembly(), optional: true)
+            .Build();
 
-string apiKey = configuration["Groq:ApiKey"]
-    ?? Environment.GetEnvironmentVariable("GROQ_API_KEY")
-    ?? throw new InvalidOperationException("Groq API key is not configured.");
+        string? groq = config["Groq:ApiKey"] ?? Environment.GetEnvironmentVariable("GROQ_API_KEY");
+        string? openAi = config["OpenAI:ApiKey"] ?? Environment.GetEnvironmentVariable("OPENAI_API_KEY");
 
-ChatClient client = new(
-    model: "openai/gpt-oss-20b",
-    credential: new ApiKeyCredential(apiKey),
-    options: new OpenAIClientOptions { Endpoint = new Uri("https://api.groq.com/openai/v1") });
+        if (!string.IsNullOrWhiteSpace(groq))
+            return new("Groq", "https://api.groq.com/openai/v1", "openai/gpt-oss-20b", groq);
+        if (!string.IsNullOrWhiteSpace(openAi))
+            return new("OpenAI", "https://api.openai.com/v1", "gpt-4.1-mini", openAi);
+        return new("Ollama (no key found)", "http://localhost:11434/v1", "qwen2.5:3b", "ollama");
+    }
+}
 ```
 
-The model string selects Groq model `openai/gpt-oss-20b`. The endpoint tells the SDK to send the request to Groq instead of OpenAI. Confirm that the selected model is available to your Groq account.
+### Step 3 – Without the SDK: see the real request
 
-### Step 17 – Send your first Groq prompt
-
-Add the following code after creating the client:
+**Create:** `RawHttp.cs`
 
 ```csharp
-Console.WriteLine("Enter your question:");
-string prompt = Console.ReadLine() ?? string.Empty;
-ChatCompletion completion = await client.CompleteChatAsync(prompt);
-Console.WriteLine();
-Console.WriteLine("Groq Response:");
-Console.WriteLine(completion.Content[0].Text);
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
+
+public static class RawHttp
+{
+    public static async Task RunAsync()
+    {
+        Provider p = Provider.Pick();
+        Console.WriteLine($"Provider: {p.Name}, POST {p.Endpoint}/chat/completions");
+
+        using HttpClient http = new() { Timeout = TimeSpan.FromMinutes(3) };
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", p.ApiKey);
+
+        var request = new
+        {
+            model = p.Model,
+            temperature = 0,
+            messages = new[] { new { role = "user", content = "Name one kind of tea. Reply with the name only." } }
+        };
+        using HttpResponseMessage response = await http.PostAsJsonAsync($"{p.Endpoint}/chat/completions", request);
+        response.EnsureSuccessStatusCode();
+
+        using JsonDocument json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        JsonElement choice = json.RootElement.GetProperty("choices")[0];
+        Console.WriteLine($"Status : {(int)response.StatusCode}");
+        Console.WriteLine($"Answer : {choice.GetProperty("message").GetProperty("content").GetString()}");
+        Console.WriteLine($"Finish : {choice.GetProperty("finish_reason").GetString()}");
+        Console.WriteLine($"Usage  : {json.RootElement.GetProperty("usage").GetProperty("total_tokens")} tokens");
+    }
+}
 ```
 
-### Step 18 – Run the first Groq prompt
+Add this line at the end of `Program.cs`, then run it:
+
+```csharp
+if (only is "all" or "1") await RawHttp.RunAsync();
+```
 
 ```powershell
-dotnet run
+dotnet run -- 1
 ```
 
-Try this prompt:
+Output:
 
 ```text
-Summarize order ORD-1001 for Northwind Retail. The total is 32.08. Reply in one sentence.
+Provider: Ollama (no key found), POST http://localhost:11434/v1/chat/completions
+Status : 200
+Answer : Green Tea
+Finish : stop
+Usage  : 44 tokens
 ```
 
-Expected result: the console displays a Groq-generated summary. The exact wording can vary between runs.
+You had to know the URL, the header, the JSON field names, and the path `choices[0].message.content`. A typo in any of them shows up only at run time.
 
-### Step 19 – Make the Groq prompt interaction reusable
+### Step 4 – With the SDK: the same call
 
-Replace `Program.cs` with the following version.
+**Create:** `WithSdk.cs`
 
 ```csharp
 using System.ClientModel;
-using Microsoft.Extensions.Configuration;
 using OpenAI;
 using OpenAI.Chat;
 
-IConfiguration configuration = new ConfigurationBuilder()
-    .AddUserSecrets<Program>()
-    .Build();
-
-string apiKey = configuration["Groq:ApiKey"]
-    ?? Environment.GetEnvironmentVariable("GROQ_API_KEY")
-    ?? throw new InvalidOperationException("Groq API key is not configured.");
-
-ChatClient client = new(
-    model: "openai/gpt-oss-20b",
-    credential: new ApiKeyCredential(apiKey),
-    options: new OpenAIClientOptions { Endpoint = new Uri("https://api.groq.com/openai/v1") });
-
-while (true)
+public static class WithSdk
 {
-    Console.Write("Enter your question (exit to quit): ");
-    string? prompt = Console.ReadLine();
-    if (prompt is null || prompt.Equals("exit", StringComparison.OrdinalIgnoreCase))
+    public static ChatClient CreateClient(Provider p) => new(
+        model: p.Model,
+        credential: new ApiKeyCredential(p.ApiKey),
+        options: new OpenAIClientOptions { Endpoint = new Uri(p.Endpoint), NetworkTimeout = TimeSpan.FromMinutes(3) });
+
+    public static async Task RunAsync()
     {
-        break;
+        ChatClient client = CreateClient(Provider.Pick());   // create once, reuse for every question
+
+        foreach (string question in new[]
+        {
+            "Name one kind of tea. Reply with the name only.",
+            "Translate 'good morning' to Spanish. Reply with the translation only.",
+            "   "
+        })
+        {
+            if (string.IsNullOrWhiteSpace(question))
+            {
+                Console.WriteLine("(empty question: not sent, so nothing to pay for)");
+                continue;
+            }
+            ChatCompletion reply = await client.CompleteChatAsync(
+                [new UserChatMessage(question)], new ChatCompletionOptions { Temperature = 0 });
+            Console.WriteLine($"{question}\n  -> {reply.Content[0].Text.Trim()} ({reply.Usage.TotalTokenCount} tokens)");
+        }
     }
-
-    if (string.IsNullOrWhiteSpace(prompt))
-    {
-        Console.WriteLine("Please enter a valid question.");
-        continue;
-    }
-
-    string response = await GetAIResponse(client, prompt);
-    Console.WriteLine();
-    Console.WriteLine("AI Response:");
-    Console.WriteLine(response);
-}
-
-static async Task<string> GetAIResponse(ChatClient client, string prompt)
-{
-    ChatCompletion completion = await client.CompleteChatAsync(prompt);
-    return completion.Content[0].Text;
 }
 ```
 
-Run `dotnet run` again and ask several questions. The Groq client is created once and reused for each prompt.
-
-### Step 20 – Experiment with Groq model parameters
-
-Use the same `ChatCompletionOptions` shown in Step 9. Pass the options to `CompleteChatAsync` and compare temperature `0.2f` with `0.9f`. Then compare `MaxOutputTokenCount = 100` with a larger limit.
+Add this line at the end of `Program.cs`, then run it:
 
 ```csharp
-ChatCompletionOptions options = new()
-{
-    Temperature = 0.2f,
-    MaxOutputTokenCount = 100
-};
-
-ChatCompletion completion = await client.CompleteChatAsync(
-    "Explain dependency injection in ASP.NET Core.",
-    options);
+if (only is "all" or "2") await WithSdk.RunAsync();
 ```
 
-Not every Groq model supports every option. If the API returns `400`, remove the unsupported setting and retry.
+```powershell
+dotnet run -- 2
+```
 
-### Step 21 – Add Groq error handling
+Output:
 
-Replace `GetAIResponse` with:
+```text
+Name one kind of tea. Reply with the name only.
+  -> Green Tea (44 tokens)
+Translate 'good morning' to Spanish. Reply with the translation only.
+  -> buenos días (48 tokens)
+(empty question: not sent, so nothing to pay for)
+```
+
+**With or without the SDK?** The HTTP request is the same. The SDK gives you typed objects, automatic retries for temporary errors, and IntelliSense. Notice also that `CreateClient` never mentions a provider name. To move from OpenAI to Groq you change the endpoint, the model and the key.
+
+### Step 5 – The three message roles
+
+> **Concept.** A chat request is a **list** of messages, and each has a role:
+>
+> - **system**: instructions from *you, the developer*. The user does not see them.
+> - **user**: what the person typed.
+> - **assistant**: what the model said earlier.
+
+**Create:** `Roles.cs`
 
 ```csharp
-static async Task<string> GetAIResponse(ChatClient client, string prompt)
+using OpenAI.Chat;
+
+public static class Roles
 {
-    try
+    private static async Task AskAsync(string label, params ChatMessage[] messages)
     {
-        ChatCompletion completion = await client.CompleteChatAsync(prompt);
-        return completion.Content.Count > 0
-            ? completion.Content[0].Text
-            : "The model returned no text.";
+        ChatCompletion reply = await WithSdk.CreateClient(Provider.Pick())
+            .CompleteChatAsync(messages, new ChatCompletionOptions { Temperature = 0 });
+        Console.WriteLine($"[{label}]\n{reply.Content[0].Text.Trim()}\n");
     }
-    catch (ClientResultException ex)
+
+    public static async Task RunAsync()
     {
-        Console.WriteLine($"Groq API Error: {ex.Message}");
-        return "Unable to process your request.";
-    }
-    catch (Exception ex)
-    {
-        Console.WriteLine($"Unexpected Error: {ex.Message}");
-        return "Something went wrong.";
+        const string question = "My tea arrived cold.";
+
+        await AskAsync("no system message", new UserChatMessage(question));
+
+        await AskAsync("system message added",
+            new SystemChatMessage("You work for a tea shop. Reply in one short, friendly sentence and offer a replacement."),
+            new UserChatMessage(question));
+
+        await AskAsync("no history", new UserChatMessage("What did I just tell you about my name?"));
+
+        await AskAsync("history added",
+            new UserChatMessage("My name is Asha."),
+            new AssistantChatMessage("Nice to meet you, Asha."),
+            new UserChatMessage("What did I just tell you about my name?"));
     }
 }
 ```
 
-The same status codes listed in Step 10 apply to Groq: `401` for a bad key, `429` for rate or quota limits, and `400` for an invalid request.
+Add this line at the end of `Program.cs`, then run it:
 
-### Step 22 – Understand the Groq request and response
+```csharp
+if (only is "all" or "3") await Roles.RunAsync();
+```
 
-A simplified Groq chat-completion request uses the same message shape as OpenAI, with the Groq model name:
+```powershell
+dotnet run -- 3
+```
 
-```json
+Output:
+
+```text
+[no system message]
+I'm sorry to hear that your tea arrived cold. It sounds like a disappointing experience. Here are a few suggestions to help you:
+
+1. Contact the delivery service: If you ordered the tea through a delivery service, you might want to reach out to them to express your dissatisfaction and request a replacement or refund.
+
+2. Check the packaging: If you prepared the tea yourself, ensure that the packaging was properly sealed and that the tea was kept in a cool, dry place to prevent it from cooling down.
+
+3. Try to enjoy it: If you've already received the cold tea, you can still enjoy it. You can add some hot water to warm it up, or you can try adding some lemon or honey to enhance its flavor.
+
+4. Consider a different brand or type of tea: If this happens frequently, you might want to consider trying a different brand or type of tea that you know is known for its quality and freshness.
+
+I hope these suggestions help you. If you need further assistance, feel free to ask.
+
+[system message added]
+I'm sorry to hear that your tea arrived cold. Let's make sure it's perfect this time.
+
+[no history]
+You just told me that your name is Qwen.
+
+[history added]
+You just told me that your name is Asha.
+```
+
+**Read the output.**
+
+- The **system** message changed the length, the tone and the purpose of the answer. The user's text was the same.
+- The API has **no memory**. Without the history, our model did not even say "I do not know". It invented an answer. It "remembers" Asha only because you sent the earlier messages again. Every chat application works this way.
+
+### Step 6 – What errors look like
+
+> **Concept.** The status code tells you *whose* problem it is. **4xx**: fix your request, because repeating it will not help (429 is the exception: wait and try again). **5xx**: the provider has a problem, so try again later.
+
+This part sends a **deliberately wrong key**, so it costs nothing.
+
+**Create:** `Errors.cs`
+
+```csharp
+using System.ClientModel;
+using OpenAI.Chat;
+
+public static class Errors
 {
-  "model": "openai/gpt-oss-20b",
-  "messages": [
+    private static async Task TryAsync(string label, Provider provider)
     {
-      "role": "user",
-      "content": "Summarize order ORD-1001 for Northwind Retail. The total is 32.08."
+        try
+        {
+            await WithSdk.CreateClient(provider).CompleteChatAsync([new UserChatMessage("Hi")]);
+            Console.WriteLine($"{label,-15}: worked");
+        }
+        catch (ClientResultException ex)          // the server answered with an error
+        {
+            Console.WriteLine($"{label,-15}: HTTP {ex.Status} -> {Advice(ex.Status)}");
+        }
+        catch (Exception ex)                      // the server was never reached
+        {
+            Console.WriteLine($"{label,-15}: {ex.GetType().Name} -> check the address and the network");
+        }
     }
-  ]
+
+    private static string Advice(int status) => status switch
+    {
+        400 => "the request is invalid, read the message",
+        401 => "the key is wrong or missing",
+        403 => "the key has no access to this",
+        404 => "the model or address does not exist",
+        429 => "too many requests or no credit, wait or check billing",
+        >= 500 => "provider problem, try again later",
+        _ => "read the message"
+    };
+
+    public static async Task RunAsync()
+    {
+        await TryAsync("OpenAI bad key", new("OpenAI", "https://api.openai.com/v1", "gpt-4.1-mini", "wrong-key"));
+        await TryAsync("Groq bad key", new("Groq", "https://api.groq.com/openai/v1", "openai/gpt-oss-20b", "wrong-key"));
+        await TryAsync("Unknown model", new("Ollama", "http://localhost:11434/v1", "no-such-model", "ollama"));
+        await TryAsync("Server is off", new("Nobody", "http://localhost:9/v1", "any", "any"));
+    }
 }
 ```
 
-The SDK still reads the assistant text from the completion content. The application does not need to parse the JSON itself.
+Add this line at the end of `Program.cs`, then run it:
+
+```csharp
+if (only is "all" or "4") await Errors.RunAsync();
+```
+
+```powershell
+dotnet run -- 4
+```
+
+Output:
+
+```text
+OpenAI bad key : HTTP 401 -> the key is wrong or missing
+Groq bad key   : HTTP 401 -> the key is wrong or missing
+Unknown model  : HTTP 404 -> the model or address does not exist
+Server is off  : AggregateException -> check the address and the network
+```
 
 ## 5. Execution
 
-Run the OpenAI application:
+Run every part in order:
 
 ```powershell
-cd C:\LearnPath\Module05\Lab06\OpenAIIntegration
 dotnet run
 ```
 
-Enter:
-
-```text
-Summarize order ORD-1001 for Northwind Retail. The total is 32.08. Reply in one sentence.
-```
-
-Then type `exit`.
-
-Run the Groq application:
+Or run one part, for example part 2:
 
 ```powershell
-cd C:\LearnPath\Module05\Lab06\GroqIntegration
-dotnet run
+dotnet run -- 2
 ```
 
-Enter the same `ORD-1001` prompt, then type `exit`.
+Your finished `Program.cs`:
 
-To confirm the missing-key errors, run each application from a terminal that does not have the matching User Secret or environment variable.
+```csharp
+// dotnet run        -> runs every part
+// dotnet run -- 2   -> runs only part 2
+Console.OutputEncoding = System.Text.Encoding.UTF8;   // show é, ₹ and emoji correctly
+string only = args.FirstOrDefault() ?? "all";
+
+if (only is "all" or "1") await RawHttp.RunAsync();
+if (only is "all" or "2") await WithSdk.RunAsync();
+if (only is "all" or "3") await Roles.RunAsync();
+if (only is "all" or "4") await Errors.RunAsync();
+```
 
 ## 6. Expected Output
 
-The model text varies. Each configured provider must print a non-empty reply. A successful `ORD-1001` answer usually mentions the order, Northwind Retail, or the total `32.08`.
+| | Raw HTTP | SDK |
+|---|---|---|
+| Lines of code per call | About 15 | About 3 |
+| Field-name typo | Found when it runs | Found by the compiler |
+| Retries for temporary errors | You write them | Built in |
+| Good for | Learning, debugging | Real projects |
 
-If the OpenAI key is missing, `OpenAIIntegration` throws `OpenAI API key is not configured.`
-
-If the Groq key is missing, `GroqIntegration` throws `Groq API key is not configured.`
-
-Variations and corner cases: after the first `ORD-1001` prompt, send a second prompt such as `What is the SKU-TEA price? Reply with 12.50.` Then send an empty prompt and confirm `Please enter a valid question.` Type `exit` to leave the loop.
+The model's wording will differ. The status codes in part 4 should match.
 
 ## 7. Verification
 
-1. Confirm `OpenAIIntegration` refuses to run when the OpenAI key is missing.
-2. Confirm `GroqIntegration` refuses to run when the Groq key is missing.
-3. Run the OpenAI example with a configured key and confirm the reply is not empty.
-4. Run the Groq example with a configured key and confirm the reply is not empty.
-5. Confirm the keys are read from User Secrets or environment variables, not from `Program.cs`.
-6. Confirm `Program.cs` does not contain a real API key.
-7. Ask one extra question in each reusable loop and confirm the same client answers again.
-8. Clear or leave User Secrets only on your local machine. Do not commit them.
+1. Parts 1 and 2 print an answer to the same tea question.
+2. The two "my name" questions in part 3 get different answers. Explain why.
+3. Part 4 prints HTTP 401 for both wrong keys.
+4. Search your project folder for your key. It must not be found.
+5. **Try it.** Change the system message to "You are a pirate." Which part of the reply changes?
+6. **Try it.** With both keys set, force OpenAI instead of Groq. Which lines did you have to change?
+
+**Key takeaways**
+
+- A model call is an HTTPS request with an endpoint, a key, a model and messages.
+- The API is stateless. You send the history every time.
+- OpenAI-compatible providers differ only in endpoint, key and model name.
+
+Next: [Lab 07 – Connecting to Azure OpenAI](07-Connecting-To-Azure-OpenAI.md)

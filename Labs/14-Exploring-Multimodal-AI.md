@@ -2,40 +2,43 @@
 
 ## 1. Context
 
-A **multimodal** model accepts more than text. It can read an image or a document and answer a question about it. A warehouse photo of a packing slip for `ORD-1001` is one example.
+**Modality** means "type of information": text, image, sound, video. A **multimodal** model accepts more than one type. In this lab you send **text and an image** together. Such a model is also called a **vision model**.
 
-This lab writes a text packing slip and a simple bitmap that draws `ORD-1001`. The text path reads the document. The image path sends the bitmap to a vision model. A missing image file is a corner case and must print `Image missing: packing-slip-missing.bmp`.
+> **Concept – phone call or video call.** With a text model you are on the phone: it knows only what you describe. With a vision model you are on a video call: you can hold something in front of the camera.
 
-Vision uses OpenAI `gpt-4.1-mini` when `OPENAI_API_KEY` is set. Otherwise it uses Ollama `moondream`. Groq has no vision model in this LearnPath, so a Groq-only chat key still uses Ollama for the image path.
+> **Concept – how an image becomes tokens.** The model cuts the image into small squares (patches) and turns each into numbers, like tokens for text. Two consequences: images **cost tokens**, and very small details can get lost.
+
+| You have | Use |
+|---|---|
+| A text file | A normal text model. Read the file in C# |
+| A PDF with selectable text | Extract the text first, then a text model |
+| A photo, a scan or a screenshot | A vision model, or OCR (text recognition) software |
 
 ## 2. Goal
 
-Create a .NET 10 console application named `MultimodalOrders`.
-
-When the application runs, it must write the packing-slip files, print the document text that contains `ORD-1001`, print a non-empty vision reply when a vision provider is available, and reject a missing image.
+- See that a text model cannot see an image, even if it sometimes pretends.
+- Send an image to a vision model.
+- Get different information from different images.
+- See how the question changes the answer.
+- Choose between the text route and the image route for a document.
+- Check files before you pay for a call.
 
 ## 3. Prerequisites
 
 - .NET 10 SDK
-- Docker Desktop
-- Optional OpenAI API key for hosted vision
 - PowerShell or another terminal
+- **One** vision provider: local Ollama with `moondream` (free, used for the outputs in this lab), or an OpenAI API key
 
 ```powershell
-dotnet --version
+docker run -d --name learnpath-ollama -p 11434:11434 ollama/ollama   # first time only
 docker start learnpath-ollama
 docker exec learnpath-ollama ollama pull moondream
-$env:OPENAI_API_KEY = "<your-openai-key>"
+docker exec learnpath-ollama ollama pull qwen2.5:3b
 ```
 
-If the container does not exist yet:
+`moondream` is tiny. It is good enough to learn with, and it makes mistakes that you will see. Without a GPU, one image takes about half a minute. With `OPENAI_API_KEY` set, the lab uses `gpt-4.1-mini` for images, which is much stronger.
 
-```powershell
-docker run -d --name learnpath-ollama -p 11434:11434 ollama/ollama
-docker exec learnpath-ollama ollama pull moondream
-```
-
-This lab is self-contained.
+This lab stands alone. You do not need code from any other lab.
 
 ## 4. Step-by-Step Practice
 
@@ -44,247 +47,439 @@ This lab is self-contained.
 ```powershell
 mkdir C:\LearnPath\Module05\Lab14
 cd C:\LearnPath\Module05\Lab14
-dotnet new console -n MultimodalOrders -f net10.0
-cd MultimodalOrders
-dotnet add package OpenAI --version 2.15.0
+dotnet new console -n ImagesAndText -f net10.0
+cd ImagesAndText
+dotnet add package Microsoft.Extensions.AI --version 11.1.0
+dotnet add package Microsoft.Extensions.AI.OpenAI --version 11.1.0
+dotnet add package SkiaSharp --version 3.119.1
 ```
 
-### Step 2 – Replace Program.cs
+**Replace the entire file:** `Program.cs`
+
+```csharp
+// dotnet run        -> runs every part
+// dotnet run -- 2   -> runs only part 2
+Console.OutputEncoding = System.Text.Encoding.UTF8;   // show é, ₹ and emoji correctly
+string only = args.FirstOrDefault() ?? "all";
+```
+
+Each step below adds one small file (one idea) and one line here, so you can run the ideas one at a time.
+
+**Create:** `Ai.cs`
 
 ```csharp
 using System.ClientModel;
-using System.Text;
-using System.Text.Json;
+using Microsoft.Extensions.AI;
 using OpenAI;
-using OpenAI.Chat;
 
-Directory.CreateDirectory("output");
-string documentPath = Path.Combine("output", "packing-slip.txt");
-string imagePath = Path.Combine("output", "packing-slip.bmp");
-string missingPath = Path.Combine("output", "packing-slip-missing.bmp");
-
-await File.WriteAllTextAsync(documentPath, "Packing slip ORD-1001 Northwind Retail total 32.08 SKU-TEA 12.50 SKU-MUG 7.08 WH-NORTH");
-await File.WriteAllBytesAsync(imagePath, CreateBitmap());
-if (File.Exists(missingPath))
+public static class Ai
 {
-    File.Delete(missingPath);
-}
+    public static string Provider { get; private set; } = "";
+    public static IChatClient Chat { get; } = CreateChatClient();
 
-string documentText = await File.ReadAllTextAsync(documentPath);
-Console.WriteLine($"Document: {documentText}");
-await AskTextAsync("Summarize the packing slip ORD-1001 for Northwind Retail. Reply in one sentence.");
-await AskTextAsync("   ");
-await AskImageAsync(imagePath);
-await AskImageAsync(missingPath);
-
-static async Task AskTextAsync(string prompt)
-{
-    if (string.IsNullOrWhiteSpace(prompt))
+    // Sends one prompt (plus an optional system message) and returns the reply text.
+    public static async Task<string> AskAsync(
+        string prompt, string? system = null, float temperature = 0f, int maxTokens = 200)
     {
-        Console.WriteLine("Prompt '': rejected");
-        return;
+        List<ChatMessage> messages = [];
+        if (system is not null) messages.Add(new ChatMessage(ChatRole.System, system));
+        messages.Add(new ChatMessage(ChatRole.User, prompt));
+
+        ChatResponse response = await Chat.GetResponseAsync(messages, Options(temperature, maxTokens));
+        return response.Text.Trim();
     }
 
-    string? openAiKey = Environment.GetEnvironmentVariable("OPENAI_API_KEY");
-    string? groqKey = Environment.GetEnvironmentVariable("GROQ_API_KEY");
-    ChatClient client;
-    if (!string.IsNullOrWhiteSpace(openAiKey))
+    // The Groq model "thinks" before it answers, and thinking uses output tokens too.
+    public static ChatOptions Options(float temperature = 0f, int maxTokens = 200) => new()
     {
-        Console.WriteLine("Text provider: openai");
-        client = new ChatClient("gpt-4.1-mini", openAiKey);
-    }
-    else if (!string.IsNullOrWhiteSpace(groqKey))
-    {
-        Console.WriteLine("Text provider: groq");
-        client = new ChatClient(
-            model: "openai/gpt-oss-20b",
-            credential: new ApiKeyCredential(groqKey),
-            options: new OpenAIClientOptions { Endpoint = new Uri("https://api.groq.com/openai/v1") });
-    }
-    else
-    {
-        Console.WriteLine("Text provider: ollama");
-        client = new ChatClient(
-            model: "llama3.2:1b",
-            credential: new ApiKeyCredential("ollama"),
-            options: new OpenAIClientOptions
-            {
-                Endpoint = new Uri("http://localhost:11434/v1"),
-                NetworkTimeout = TimeSpan.FromMinutes(3)
-            });
-    }
-
-    ChatCompletion completion = await client.CompleteChatAsync(prompt);
-    Console.WriteLine($"Text: {completion.Content[0].Text.Trim()}");
-}
-
-static async Task AskImageAsync(string imagePath)
-{
-    if (!File.Exists(imagePath))
-    {
-        Console.WriteLine($"Image missing: {Path.GetFileName(imagePath)}");
-        return;
-    }
-
-    string? openAiKey = Environment.GetEnvironmentVariable("OPENAI_API_KEY");
-    if (!string.IsNullOrWhiteSpace(openAiKey))
-    {
-        Console.WriteLine("Vision provider: openai");
-        byte[] bytes = await File.ReadAllBytesAsync(imagePath);
-        ChatClient client = new("gpt-4.1-mini", openAiKey);
-        ChatCompletion completion = await client.CompleteChatAsync(
-        [
-            new UserChatMessage(
-                ChatMessageContentPart.CreateTextPart("Read the order ID in this packing slip image."),
-                ChatMessageContentPart.CreateImagePart(BinaryData.FromBytes(bytes), "image/bmp"))
-        ]);
-        Console.WriteLine($"Vision: {completion.Content[0].Text.Trim()}");
-        return;
-    }
-
-    Console.WriteLine("Vision provider: ollama-moondream");
-    Console.WriteLine("Groq note: vision uses OpenAI or Ollama moondream.");
-    string imageBase64 = Convert.ToBase64String(await File.ReadAllBytesAsync(imagePath));
-    HttpClient http = new() { BaseAddress = new Uri("http://localhost:11434"), Timeout = TimeSpan.FromMinutes(3) };
-    var request = new
-    {
-        model = "moondream",
-        stream = false,
-        messages = new[]
-        {
-            new
-            {
-                role = "user",
-                content = "Read the order ID in this packing slip image.",
-                images = new[] { imageBase64 }
-            }
-        }
+        Temperature = temperature,
+        MaxOutputTokens = Provider == "Groq" ? maxTokens + 1000 : maxTokens
     };
 
-    using StringContent content = new(JsonSerializer.Serialize(request), Encoding.UTF8, "application/json");
-    using HttpResponseMessage response = await http.PostAsync("/api/chat", content);
-    response.EnsureSuccessStatusCode();
-    using JsonDocument document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-    string reply = document.RootElement.GetProperty("message").GetProperty("content").GetString() ?? string.Empty;
-    Console.WriteLine($"Vision: {reply.Trim()}");
-}
-
-static byte[] CreateBitmap()
-{
-    const int width = 220;
-    const int height = 48;
-    int rowSize = ((width * 3 + 3) / 4) * 4;
-    int pixelSize = rowSize * height;
-    byte[] bmp = new byte[54 + pixelSize];
-    bmp[0] = (byte)'B';
-    bmp[1] = (byte)'M';
-    BitConverter.GetBytes(bmp.Length).CopyTo(bmp, 2);
-    BitConverter.GetBytes(54).CopyTo(bmp, 10);
-    BitConverter.GetBytes(40).CopyTo(bmp, 14);
-    BitConverter.GetBytes(width).CopyTo(bmp, 18);
-    BitConverter.GetBytes(height).CopyTo(bmp, 22);
-    BitConverter.GetBytes((short)1).CopyTo(bmp, 26);
-    BitConverter.GetBytes((short)24).CopyTo(bmp, 28);
-    BitConverter.GetBytes(pixelSize).CopyTo(bmp, 34);
-
-    for (int i = 54; i < bmp.Length; i++)
+    private static IChatClient CreateChatClient()
     {
-        bmp[i] = 255;
+        string? groqKey = Environment.GetEnvironmentVariable("GROQ_API_KEY");
+        if (!string.IsNullOrWhiteSpace(groqKey))
+            return Connect("Groq", "openai/gpt-oss-20b", groqKey, "https://api.groq.com/openai/v1");
+
+        string? openAiKey = Environment.GetEnvironmentVariable("OPENAI_API_KEY");
+        if (!string.IsNullOrWhiteSpace(openAiKey))
+            return Connect("OpenAI", "gpt-4.1-mini", openAiKey, "https://api.openai.com/v1");
+
+        string localModel = Environment.GetEnvironmentVariable("OLLAMA_MODEL") ?? "qwen2.5:3b";
+        return Connect("Ollama", localModel, "ollama", "http://localhost:11434/v1");
     }
 
-    DrawText(bmp, rowSize, height, 12, 16, "ORD-1001");
-    return bmp;
-}
-
-static void DrawText(byte[] bmp, int rowSize, int height, int startX, int startY, string text)
-{
-    Dictionary<char, string[]> glyphs = new()
+    private static IChatClient Connect(string provider, string model, string key, string endpoint)
     {
-        ['O'] = ["01110", "10001", "10001", "10001", "01110"],
-        ['R'] = ["11110", "10001", "11110", "10100", "10010"],
-        ['D'] = ["11110", "10001", "10001", "10001", "11110"],
-        ['-'] = ["00000", "00000", "11111", "00000", "00000"],
-        ['0'] = ["01110", "10001", "10001", "10001", "01110"],
-        ['1'] = ["00100", "01100", "00100", "00100", "01110"]
-    };
-
-    int cursor = startX;
-    foreach (char ch in text)
-    {
-        string[] glyph = glyphs[ch];
-        for (int row = 0; row < glyph.Length; row++)
+        Provider = provider;
+        OpenAIClientOptions options = new()
         {
-            for (int col = 0; col < glyph[row].Length; col++)
-            {
-                if (glyph[row][col] != '1')
-                {
-                    continue;
-                }
-
-                for (int dy = 0; dy < 3; dy++)
-                {
-                    for (int dx = 0; dx < 3; dx++)
-                    {
-                        int x = cursor + col * 3 + dx;
-                        int y = startY + row * 3 + dy;
-                        int bmpY = height - 1 - y;
-                        int offset = 54 + bmpY * rowSize + x * 3;
-                        bmp[offset] = 0;
-                        bmp[offset + 1] = 0;
-                        bmp[offset + 2] = 0;
-                    }
-                }
-            }
-        }
-
-        cursor += 18;
+            Endpoint = new Uri(endpoint),
+            NetworkTimeout = TimeSpan.FromMinutes(3)
+        };
+        return new OpenAIClient(new ApiKeyCredential(key), options).GetChatClient(model).AsIChatClient();
     }
 }
 ```
 
-The document path shows how an application can read a text packing slip. The image path shows how a vision model receives image bytes. Groq can still answer the text prompt, but the image path uses OpenAI or Ollama `moondream`.
+`Ai.cs` is plumbing, not the lesson. It picks a provider (Groq, then OpenAI, then local Ollama) and gives you `Ai.AskAsync(prompt)`, which sends one prompt and returns the text. Temperature is `0` by default, so that two runs differ because of **your change**, not because of chance.
 
-### Step 3 – Build
+**Create:** `Vision.cs`
+
+```csharp
+using System.ClientModel;
+using Microsoft.Extensions.AI;
+using OpenAI;
+
+public static class Vision
+{
+    private static readonly IChatClient Client = Create();
+
+    // One user message with TWO parts: a text part and an image part.
+    public static async Task<string> AskAsync(string question, byte[] image, string mediaType = "image/png")
+    {
+        ChatMessage message = new(ChatRole.User,
+        [
+            new TextContent(question),
+            new DataContent(image, mediaType)
+        ]);
+        ChatResponse r = await Client.GetResponseAsync([message], new ChatOptions { MaxOutputTokens = 60, Temperature = 0.1f });
+        string text = r.Text.Trim().ReplaceLineEndings(" ");
+        return text.Length == 0 ? "(the model returned no text)" : text;
+    }
+
+    private static IChatClient Create()
+    {
+        string? key = Environment.GetEnvironmentVariable("OPENAI_API_KEY");
+        if (!string.IsNullOrWhiteSpace(key))
+            return new OpenAIClient(key).GetChatClient("gpt-4.1-mini").AsIChatClient();
+
+        OpenAIClientOptions local = new() { Endpoint = new Uri("http://localhost:11434/v1"), NetworkTimeout = TimeSpan.FromMinutes(4) };
+        return new OpenAIClient(new ApiKeyCredential("ollama"), local).GetChatClient("moondream").AsIChatClient();
+    }
+}
+```
+
+The interesting lines are `TextContent` and `DataContent`. One message can hold several parts of different types.
+
+**Create:** `TestImages.cs`
+
+```csharp
+using SkiaSharp;
+
+// Draws small test pictures, so that we know exactly what is in them.
+public static class TestImages
+{
+    private static byte[] Draw(Action<SKCanvas> paint)
+    {
+        using SKBitmap bitmap = new(320, 240);
+        using SKCanvas canvas = new(bitmap);
+        canvas.Clear(SKColors.White);
+        paint(canvas);
+        using SKData png = bitmap.Encode(SKEncodedImageFormat.Png, 100);
+        return png.ToArray();
+    }
+
+    private static SKPaint Color(SKColor color) => new() { Color = color, IsAntialias = true };
+
+    public static byte[] RedSquare() => Draw(c => c.DrawRect(90, 50, 140, 140, Color(SKColors.Red)));
+
+    public static byte[] BarChart() => Draw(c =>
+    {
+        c.DrawRect(40, 140, 60, 80, Color(SKColors.Blue));
+        c.DrawRect(130, 40, 60, 180, Color(SKColors.Red));
+        c.DrawRect(220, 100, 60, 120, Color(SKColors.Green));
+    });
+
+    public static byte[] Sign() => Draw(c =>
+    {
+        using SKFont font = new(SKTypeface.Default, 80);
+        c.DrawText("TEA", 80, 145, font, Color(SKColors.Black));
+    });
+}
+```
+
+### Step 2 – A text model cannot see
+
+**Create:** `BlindModel.cs`
+
+```csharp
+public static class BlindModel
+{
+    public static async Task RunAsync()
+    {
+        Directory.CreateDirectory("output");
+        await File.WriteAllBytesAsync("output/red-square.png", TestImages.RedSquare());
+        Console.WriteLine(await Ai.AskAsync("What is shown in the picture output/red-square.png? Answer in one sentence."));
+    }
+}
+```
+
+Add this line at the end of `Program.cs`, then run it:
+
+```csharp
+if (only is "all" or "1") await BlindModel.RunAsync();
+```
 
 ```powershell
-dotnet build
+dotnet run -- 1
 ```
 
+Output:
+
+```text
+I'm unable to see or access images directly, so I cannot determine what is shown in the output/red-square.png file. Please describe the image or provide more details.
+```
+
+Open `output\red-square.png` and compare. The model received only the **file name** as text. In our run it honestly said that it cannot see images. Other models, or the same model with another question, may "describe" the picture from the words "red-square", without ever looking. A file path in a prompt is not an image.
+
+### Step 3 – Send the image itself
+
+**Create:** `SeeImages.cs`
+
+```csharp
+public static class SeeImages
+{
+    public static async Task RunAsync()
+    {
+        foreach (var (name, image) in new[]
+        {
+            ("red square", TestImages.RedSquare()),
+            ("bar chart", TestImages.BarChart()),
+            ("sign with the word TEA", TestImages.Sign())
+        })
+            Console.WriteLine($"Real content: {name} ({image.Length} bytes)\nModel sees  : {await Vision.AskAsync("Describe this image.", image)}\n");
+    }
+}
+```
+
+Add this line at the end of `Program.cs`, then run it:
+
+```csharp
+if (only is "all" or "2") await SeeImages.RunAsync();
+```
+
+```powershell
+dotnet run -- 2
+```
+
+Output:
+
+```text
+Real content: red square (903 bytes)
+Model sees  : The image features a square red square that is the main focus. It is surrounded by a white border, which contrasts with the red color of the square. The square is placed in the center of the image, drawing attention to its bold color and shape. The white border adds a sense of balance
+
+Real content: bar chart (927 bytes)
+Model sees  : The image features a white background with three vertical bars of different colors - red, blue, and green. The red bar is the tallest, followed by the blue bar, and the green bar is the shortest. The bars are arranged in a row, creating a visually appealing and balanced composition.
+
+Real content: sign with the word TEA (2129 bytes)
+Model sees  : The image features a white square with the word "TEA" written in black letters. The word "TEA" is positioned in the center of the square, making it the focal point of the image. The square is set against a gray background, which contrasts with the white of the square
+```
+
+**Read the output.** Now the answers come from the pixels. Compare each answer with the real content. The main objects, the colours and the word TEA are right. Now look closely at the bar chart: the model says that the **green** bar is the shortest. In reality it is the **blue** one (80 high, green is 120). Vision models **hallucinate** too, and a wrong detail sounds as confident as a correct one. (The text is cut at 60 tokens.)
+
+### Step 4 – The question matters
+
+> **Concept.** Everything you learned about prompts is also true for images. "Describe this image" gives a general description. A specific request *should* direct the model's attention. How well this works depends on the model.
+
+**Create:** `AskBetter.cs`
+
+```csharp
+public static class AskBetter
+{
+    public static async Task RunAsync()
+    {
+        byte[] chart = TestImages.BarChart();
+        foreach (string question in new[]
+        {
+            "Describe this image.",
+            "Describe the colors in this image.",
+            "Which bar is the tallest? Describe it."
+        })
+            Console.WriteLine($"Q: {question}\nA: {await Vision.AskAsync(question, chart)}\n");
+    }
+}
+```
+
+Add this line at the end of `Program.cs`, then run it:
+
+```csharp
+if (only is "all" or "3") await AskBetter.RunAsync();
+```
+
+```powershell
+dotnet run -- 3
+```
+
+Output:
+
+```text
+Q: Describe this image.
+A: The image features a white background with three vertical bars of different colors - red, blue, and green. The red bar is the tallest, followed by the blue bar, and the green bar is the shortest. The bars are arranged in a straight line, creating a visually appealing and balanced design.
+
+Q: Describe the colors in this image.
+A: The image features a white background with three vertical bars of different colors - red, blue, and green. The red bar is the tallest, followed by the blue bar, and the green bar is the shortest. The bars are arranged in a straight line, creating a visually appealing and balanced design.
+
+Q: Which bar is the tallest? Describe it.
+A: The image features a white background with three vertical bars of different colors: blue, red, and green. The blue bar is located at the top left corner, the red bar is at the top right corner, and the green bar is at the bottom right corner. The bars are arranged in a
+```
+
+**Read the output.** In our run the tiny model gave almost the same description each time, and never answered the third question directly. It was trained to *describe*. Stronger models such as `gpt-4.1-mini` follow the question much better. If you need a certain skill, test your model for exactly that skill.
+
+> **Use images for understanding, not for measuring.** For exact values, use the data behind the chart.
+
+### Step 5 – A document: text route or image route?
+
+> **Concept.** A packing slip can reach you as text or as a photo. If you can get the **text**, use it. It is cheaper, faster and more exact.
+
+**Create:** `DocumentRoutes.cs`
+
+```csharp
+using System.Diagnostics;
+
+public static class DocumentRoutes
+{
+    public static async Task RunAsync()
+    {
+        const string slip = "Packing slip. Order ORD-1001. Customer: Contoso Cafe. Items: 2 tea, 1 mug. Total: 32.08.";
+        await Ai.AskAsync("Hi", maxTokens: 1);                   // load the model first, so that only reading is measured
+        Stopwatch watch = Stopwatch.StartNew();
+        string fromText = await Ai.AskAsync($"Which customer is on this packing slip? Reply with the name only.\n{slip}");
+        Console.WriteLine($"Text route : {fromText} ({watch.Elapsed.TotalSeconds:0} s)");
+
+        watch.Restart();
+        string fromImage = await Vision.AskAsync("Describe the text in this image.", TestImages.Sign());
+        Console.WriteLine($"Image route: {fromImage} ({watch.Elapsed.TotalSeconds:0} s)");
+    }
+}
+```
+
+Add this line at the end of `Program.cs`, then run it:
+
+```csharp
+if (only is "all" or "4") await DocumentRoutes.RunAsync();
+```
+
+```powershell
+dotnet run -- 4
+```
+
+Output:
+
+```text
+Text route : Contoso Cafe (5 s)
+Image route: The image features a white square with the word "TEA" written in black letters. The word "TEA" is positioned in the center of the square, surrounded by a gray border. The square is set against a gray background, which further emphasizes the word "TEA" and its (61 s)
+```
+
+The text route read a whole slip and returned exactly the value we wanted. The image route needed more time for three large letters, and returned a description that a program must still search. (Its time includes loading the vision model.) Use images only when the information is not available as text.
+
+### Step 6 – Check the file first
+
+> **Concept.** Many upload problems can be found without a model. The first bytes of a file (its **signature**) show the real type. The file name can lie.
+
+**Create:** `CheckFile.cs`
+
+```csharp
+public static class CheckFile
+{
+    private static string Check(byte[]? file)
+    {
+        if (file is null) return "REJECTED: file not found";
+        if (file.Length == 0) return "REJECTED: file is empty";
+        if (file.Length > 5_000_000) return "REJECTED: larger than 5 MB, please resize";
+        if (file.AsSpan().StartsWith(new byte[] { 0x89, 0x50, 0x4E, 0x47 })) return "OK: image/png";
+        if (file.AsSpan().StartsWith(new byte[] { 0xFF, 0xD8, 0xFF })) return "OK: image/jpeg";
+        return "REJECTED: not a PNG or JPEG image";
+    }
+
+    public static Task RunAsync()
+    {
+        Console.WriteLine("real picture         : " + Check(TestImages.RedSquare()));
+        Console.WriteLine("text named photo.png : " + Check("I am not a picture"u8.ToArray()));
+        Console.WriteLine("empty file           : " + Check([]));
+        Console.WriteLine("huge file            : " + Check(new byte[6_000_000]));
+        Console.WriteLine("missing file         : " + Check(null));
+        return Task.CompletedTask;
+    }
+}
+```
+
+Add this line at the end of `Program.cs`, then run it:
+
+```csharp
+if (only is "all" or "5") await CheckFile.RunAsync();
+```
+
+```powershell
+dotnet run -- 5
+```
+
+Output:
+
+```text
+real picture         : OK: image/png
+text named photo.png : REJECTED: not a PNG or JPEG image
+empty file           : REJECTED: file is empty
+huge file            : REJECTED: larger than 5 MB, please resize
+missing file         : REJECTED: file not found
+```
+
+> **Tip from testing this lab.** With `moondream`, the same picture saved as **BMP** gave an empty answer, while **PNG** worked. Convert unusual formats to PNG or JPEG before you send them.
+
 ## 5. Execution
+
+Run every part in order:
 
 ```powershell
 dotnet run
 ```
 
+Or run one part, for example part 2:
+
+```powershell
+dotnet run -- 2
+```
+
+Your finished `Program.cs`:
+
+```csharp
+// dotnet run        -> runs every part
+// dotnet run -- 2   -> runs only part 2
+Console.OutputEncoding = System.Text.Encoding.UTF8;   // show é, ₹ and emoji correctly
+string only = args.FirstOrDefault() ?? "all";
+
+if (only is "all" or "1") await BlindModel.RunAsync();
+if (only is "all" or "2") await SeeImages.RunAsync();
+if (only is "all" or "3") await AskBetter.RunAsync();
+if (only is "all" or "4") await DocumentRoutes.RunAsync();
+if (only is "all" or "5") await CheckFile.RunAsync();
+```
+
 ## 6. Expected Output
 
-The first line must be:
+Part 5 is exact. The other parts depend on the model.
 
-```text
-Document: Packing slip ORD-1001 Northwind Retail total 32.08 SKU-TEA 12.50 SKU-MUG 7.08 WH-NORTH
-```
-
-With no OpenAI key, the remaining lines must look similar to:
-
-```text
-Text provider: ollama
-Text: ORD-1001 for Northwind Retail totals 32.08.
-Prompt '': rejected
-Vision provider: ollama-moondream
-Groq note: vision uses OpenAI or Ollama moondream.
-Vision: ORD-1001
-Image missing: packing-slip-missing.bmp
-```
-
-The text and vision replies vary and must be non-empty.
+| | Text model + file name | Vision model + image |
+|---|---|---|
+| Information used | Only the words in the prompt | The pixels |
+| Cost and time | Low | Higher |
+| Typical error | Cannot answer, or pretends to see | Invents small details |
 
 ## 7. Verification
 
-1. Confirm `output\packing-slip.txt` contains `ORD-1001`.
-2. Confirm `output\packing-slip.bmp` exists.
-3. Confirm the document line contains `ORD-1001` and `32.08`.
-4. Confirm the text reply is not empty.
-5. Confirm the empty prompt is rejected.
-6. Confirm the vision reply is not empty.
-7. Confirm the missing image prints `Image missing: packing-slip-missing.bmp`.
-8. Confirm the Groq note appears when vision uses Ollama.
+1. The file `output\red-square.png` exists and shows a red square.
+2. Part 2 mentions the colour red for the first image.
+3. Part 5 rejects four of the five files.
+4. **Try it.** In part 1, rename the file to `picture1.png` (in both places). What does the text model say now?
+5. **Try it.** Load your own photo with `File.ReadAllBytesAsync` and describe it. Use the media type `image/jpeg` for a JPEG.
+6. **Try it.** Add a sixth bar in yellow to the chart. Does the model notice it?
+7. **Think.** Employees want to photograph customer ID cards and send them to a hosted model. What must you clarify first? (Privacy: which data leaves the company, and whether you are allowed to send it.)
+
+**Key takeaways**
+
+- A multimodal message contains several parts, for example text and image.
+- A path or a file name is not an image. Send the bytes and the correct media type.
+- Prefer text when you have it, and check important results from images.
+
+You have finished Module 05. Continue with Module 06, where you use these ideas in .NET applications.
